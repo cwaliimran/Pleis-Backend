@@ -37,6 +37,13 @@ const SKIP = "__skip__";
 const isObjectId = (v) => mongoose.Types.ObjectId.isValid(String(v)) && /^[a-f0-9]{24}$/i.test(String(v));
 const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
+/** Storage key of a preset photo. Full CDN URLs and bare keys both become the file name. */
+const imageFileKey = (image) => {
+  const file = String(image || "").split("?")[0].split("/").pop();
+  if (!file || file.toLowerCase() === "noimage.png") return "";
+  return file;
+};
+
 /* ------------------------------------------------------------------ lookups */
 
 const servingLabel = (s) => [s.type, s.unit && `(${s.unit})`].filter(Boolean).join(" ") || s.code;
@@ -635,18 +642,35 @@ const commit = async ({ buffer, filename, options, companyOrganizer, timezone, s
     createdCounts[ref] = (createdCounts[ref] || 0) + 1;
   });
 
+  // The file has no image column. The preset type's photo is the item's image, same as
+  // picking that preset in the menu item form. A photo the organizer already set is kept.
+  const presetIds = [
+    ...new Set(
+      report.results
+        .filter((r) => r.action !== "error" && isObjectId(r.data.presetType))
+        .map((r) => String(r.data.presetType))
+    ),
+  ];
+  const presetDocs = presetIds.length
+    ? await PresetType.find({ _id: { $in: presetIds } }).select("image").lean()
+    : [];
+  const presetImageById = new Map(presetDocs.map((p) => [String(p._id), imageFileKey(p.image)]));
+
   const written = { created: 0, updated: 0, failed: 0, records: createdCounts };
   for (const r of report.results) {
     if (r.action === "error") continue;
     try {
       const payload = toDbPayload(swapPlaceholders(r.data, created), timezone);
+      const presetImage = presetImageById.get(String(payload.presetType || ""));
       if (r.action === "update") {
         const doc = await MenuItems.findById(r.matchId);
+        if (presetImage && !imageFileKey(doc.image)) payload.image = presetImage;
         Object.assign(doc, payload);
         await doc.save();
         if (emit) await emit(doc, ["updated"]).catch(() => null);
         written.updated += 1;
       } else {
+        if (presetImage && !imageFileKey(payload.image)) payload.image = presetImage;
         const doc = await MenuItems.create({
           status: "active",
           isAvailableInStock: true,
