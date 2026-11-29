@@ -11,6 +11,19 @@ const { default: mongoose } = require("mongoose");
 const { User } = require("@UserModel");
 const { Events } = require("@EventsModel");
 const { UserReservations } = require("@UserReservationsModel");
+const Orders = require("@OrdersModel");
+
+const fillOrderPlaceholders = (text, order) => {
+  if (!text || !order || !text.includes("{")) return text;
+  const values = {
+    orderNumber: order.orderNumber || "",
+    amount: Number.isFinite(Number(order.totalPrice)) ? Number(order.totalPrice).toFixed(2) : "",
+  };
+  return Object.keys(values).reduce((message, key) => {
+    if (!values[key]) return message;
+    return message.split(`{${key}}`).join(values[key]);
+  }, text);
+};
 
 const getNotifications = async (req, res) => {
   const { page, limit } = parsePaginationParams(req);
@@ -52,9 +65,18 @@ const getNotifications = async (req, res) => {
     =============================== */
     const eventIds = [];
     const userReservationIds = [];
+    const menuOrderIds = [];
     const subjectIds = [];
 
     for (const n of notifications) {
+      if (
+        n.objectType === "menuorders" &&
+        mongoose.Types.ObjectId.isValid(n.objectId) &&
+        typeof n.body === "string" &&
+        n.body.includes("{orderNumber}")
+      ) {
+        menuOrderIds.push(new mongoose.Types.ObjectId(n.objectId));
+      }
       if (mongoose.Types.ObjectId.isValid(n.subjectId)) {
         subjectIds.push(new mongoose.Types.ObjectId(n.subjectId));
       }
@@ -73,7 +95,7 @@ const getNotifications = async (req, res) => {
     /* ===============================
        FETCH EVENTS + USER RESERVATIONS
     =============================== */
-    const [events, userReservations] = await Promise.all([
+    const [events, userReservations, menuOrders] = await Promise.all([
       eventIds.length
         ? Events.find({ _id: { $in: eventIds } })
             .select("basicInfo.organization")
@@ -85,7 +107,15 @@ const getNotifications = async (req, res) => {
             .select("organizationId")
             .lean()
         : [],
+
+      menuOrderIds.length
+        ? Orders.find({ _id: { $in: menuOrderIds } })
+            .select("orderNumber totalPrice")
+            .lean()
+        : [],
     ]);
+
+    const menuOrderMap = new Map(menuOrders.map((order) => [order._id.toString(), order]));
 
     /* ===============================
        BUILD OBJECT → ORG MAP
@@ -181,7 +211,7 @@ const getNotifications = async (req, res) => {
         objectId: n.objectId,
         objectType: n.objectType,
         title: n.title,
-        body: n.body,
+        body: fillOrderPlaceholders(n.body, menuOrderMap.get(objectId)),
         isRead: n.isRead,
 
         subject: {
