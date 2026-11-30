@@ -377,6 +377,15 @@ const updateMenu = async (id, data) => {
     await menu.save({ session });
 
     await session.commitTransaction();
+
+    // Keep the date-activation job in sync: inactive can schedule, draft never does.
+    await menuRepo.syncMenuActivationSchedule({
+      organizationId: menu.organization,
+      menuId: menu._id,
+      startDate: menu.startDate,
+      status: menu.status,
+    });
+
     return menu;
   } catch (error) {
     await session.abortTransaction();

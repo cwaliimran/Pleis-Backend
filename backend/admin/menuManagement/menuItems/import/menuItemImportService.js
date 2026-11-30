@@ -429,29 +429,43 @@ const evaluate = async ({ buffer, filename, options, companyOrganizer }) => {
   const menuName = (id) =>
     isPlaceholder(id) ? (rowOneCreates.find((c) => placeholder("menu", c.value) === id) || {}).value || id.split(":").slice(2).join(":") : (lookups.menu.find((m) => m.id === id) || {}).label || "";
 
+  // Menu name (row 1 / menu column) is the destination. Item IDs never override it — an id only
+  // updates when that item already lives in the target menu; otherwise the row is created (or
+  // matched by title) inside the named menu. That way renaming row 1 to "Luxury" / "Premium"
+  // actually imports into Luxury, instead of silently updating Drinks by id.
   const entries = [];
+  const distinctRowOne = [...new Set(rowOneMenus)];
+
   built.forEach((b, i) => {
     const rowNumber = headerRow + 2 + i; // 1-based spreadsheet row
-    const byId = !!(b.data.id && isObjectId(b.data.id));
-    // A row with an id updates exactly that item where it is; row 1 is not applied to it.
-    if (!byId && !b.data.menu && [...new Set(rowOneMenus)].length) {
-      [...new Set(rowOneMenus)].forEach((menu) => entries.push({ b, rowNumber, byId, data: { ...b.data, menu } }));
-    } else entries.push({ b, rowNumber, byId, data: { ...b.data } });
+    const menus = b.data.menu ? [b.data.menu] : distinctRowOne.length ? distinctRowOne : [undefined];
+    menus.forEach((menu) => {
+      const data = { ...b.data };
+      if (menu !== undefined) data.menu = menu;
+      entries.push({ b, rowNumber, data });
+    });
   });
 
-  // Matching: id → that item of this company; else menu + name (case-insensitive), and when the
-  // menu has several items with that name, the amount tells them apart.
+  // Matching inside the target menu only: id (same menu) → update; else menu + name
+  // (case-insensitive), and when the menu has several items with that name, the amount decides.
   const menuIds = new Set(lookups.menu.map((m) => m.id));
-  const ids = entries.filter((e) => e.byId).map((e) => e.data.id);
+  const ids = entries.map((e) => e.data.id).filter((id) => isObjectId(id));
   const titles = entries.filter((e) => e.data.title).map((e) => e.data.title);
-  const existing = await MenuItems.find({
-    status: { $ne: "deleted" },
-    menu: { $in: [...menuIds].map((id) => new mongoose.Types.ObjectId(id)) },
-    $or: [{ _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } }, { title: { $in: titles } }],
-  })
-    .collation({ locale: "en", strength: 2 })
-    .select("_id title menu amountQuantity")
-    .lean();
+  const orClauses = [
+    ...(ids.length ? [{ _id: { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) } }] : []),
+    ...(titles.length ? [{ title: { $in: titles } }] : []),
+  ];
+  const existing =
+    menuIds.size && orClauses.length
+      ? await MenuItems.find({
+          status: { $ne: "deleted" },
+          menu: { $in: [...menuIds].map((id) => new mongoose.Types.ObjectId(id)) },
+          $or: orClauses,
+        })
+          .collation({ locale: "en", strength: 2 })
+          .select("_id title menu amountQuantity")
+          .lean()
+      : [];
   const byId = new Map(existing.map((e) => [String(e._id), e]));
   const byMenuTitle = new Map();
   existing.forEach((e) => {
@@ -460,24 +474,30 @@ const evaluate = async ({ buffer, filename, options, companyOrganizer }) => {
   });
 
   const seenKeys = new Map();
-  const results = entries.map(({ b, rowNumber, byId: isIdRow, data }) => {
+  const results = entries.map(({ b, rowNumber, data }) => {
     const errors = [...b.errors, ...rowOneErrors];
     let action = "create";
     let matchId = null;
-    if (isIdRow) {
+    const targetIsNew = isPlaceholder(data.menu);
+    const hasId = !!(data.id && isObjectId(data.id));
+
+    // Id is honoured only when it already points at an item inside this same menu.
+    // Cross-menu ids (export from Drinks → import into Luxury) are ignored so the row
+    // becomes a fresh item in the named menu instead of updating the old one.
+    if (hasId && !targetIsNew && data.menu) {
       const hit = byId.get(data.id);
-      if (hit) {
+      if (hit && String(hit.menu) === String(data.menu)) {
         action = "update";
         matchId = data.id;
-        if (!data.menu) data.menu = String(hit.menu);
-      } else errors.push(`Pleis item ID ${data.id} not found in this company's menus`);
+      }
     }
+
     if (!data.menu) {
-      if (!b.unresolved.some((u) => u.field === "menu") && !rowOneErrors.length && !(isIdRow && !matchId)) {
+      if (!b.unresolved.some((u) => u.field === "menu") && !rowOneErrors.length) {
         errors.push("Menu is required — enter the menus in row 1 (B1 →), fill a menu column or choose a menu for all rows");
       }
-    } else if (!isPlaceholder(data.menu) && !menuIds.has(data.menu)) errors.push("Menu does not belong to this company");
-    else if (!isIdRow && data.title) {
+    } else if (!targetIsNew && !menuIds.has(data.menu)) errors.push("Menu does not belong to this company");
+    else if (action === "create" && !targetIsNew && data.title) {
       const list = byMenuTitle.get(`${data.menu}|${norm(data.title)}`) || [];
       let hit = list.length === 1 ? list[0] : null;
       if (list.length > 1) {
@@ -490,11 +510,15 @@ const evaluate = async ({ buffer, filename, options, companyOrganizer }) => {
         matchId = String(hit._id);
       }
     }
+
+    // New menu: never keep a stale id on the payload (create path strips it in toDbPayload too).
+    if (targetIsNew) delete data.id;
+
     const dupKey = matchId || `${data.menu}|${norm(data.title)}|${norm(data.amountQuantity)}`;
     if (seenKeys.has(dupKey)) errors.push(`Duplicate of row ${seenKeys.get(dupKey)} (same item)`);
     else seenKeys.set(dupKey, rowNumber);
     const notes = b.creates.map((c) => `new ${CREATE_LABEL[c.ref]} “${c.value}”`);
-    if (isPlaceholder(data.menu)) notes.unshift(`new menu “${menuName(data.menu)}”`);
+    if (targetIsNew) notes.unshift(`new menu “${menuName(data.menu)}”`);
     return { row: rowNumber, menu: data.menu ? menuName(data.menu) : "", action: errors.length ? "error" : action, matchId, title: data.title || "", data, errors, notes };
   });
 
@@ -776,7 +800,7 @@ const writeItemsFile = ({ lookups, menus, rows, format }) => {
     ["How the file is read"],
     ["Row 1", "", "", "“menus” in A1, then one menu per cell from B1 to the right. Every item in the file is placed in all these menus. A menu that does not exist yet is created (shown under “Will be created” before you import)."],
     ["Row 2", "", "", "Column names — do not rename or reorder them. Items start in row 3."],
-    ["Update", "", "", "A row with a Pleis item ID updates exactly that item, in its own menu. Without an ID, an item with the same name (any letter case) in the menu is updated; when the menu has several items with that name, the amount decides. Otherwise a new item is created."],
+    ["Update", "", "", "The menu name in row 1 (or the menu column) is the destination — item IDs never override it. An ID updates only when that item already belongs to the named menu; otherwise the row is created there (or matched by name / amount inside that menu). A menu that does not exist yet is created and every row is imported fresh into it."],
     ["Not in the file", "", "", "Items, menus and menu links that are not in the file are left unchanged — the import never deletes or deactivates anything."],
     ["Errors", "", "", "Every row is checked before anything is written; the result is shown per row. You choose: import the valid rows only, or nothing if any row has an error."],
     ["Lists", "", "", "Available days, dayparts, diet tags and allergens: comma separated, any letter case. Allergens match on the full label, the English or the Croatian part."],

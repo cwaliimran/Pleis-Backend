@@ -11,6 +11,7 @@ const {
   createUserInterests,
   getUserInterestsByUserId,
   getUserByFilters,
+  getUserCompanyStatus,
 } = require("./usersController");
 const createRateLimiter = require("../../helperUtils/rateLimiter");
 const auth = require("../../middlewares/authMiddleware");
@@ -23,6 +24,7 @@ router.use(auth);
 // Create a rate limiter for Users
 const apiRateLimiterUsers = createRateLimiter("/users");
 const apiRateLimiterUserDetail = createRateLimiter("/users/details");
+const apiRateLimiterUserCompanyStatus = createRateLimiter("/users/company-status");
 const apiRateLimiterUserCreation = createRateLimiter("/users/create");
 const apiRateLimiterUserUpdate = createRateLimiter("/users/update");
 const apiRateLimiterUserDeletion = createRateLimiter("/users/delete");
@@ -42,6 +44,13 @@ router.get("/interests", apiRateLimiterUserInterests, getUserInterestsByUserId);
 
 // Get user profile
 router.get("/details", apiRateLimiterUserDetail, getUserByFilters);
+// Loyalty wallet + reservations made/used inside a company (mirrors app /club-members/wallet/:id)
+router.get(
+  "/company-status/:userId/:companyOrganizer",
+  apiRateLimiterUserCompanyStatus,
+  roleMiddleware(["admin", "organizer", "manager", "staff"]),
+  getUserCompanyStatus
+);
 router.get("/:id", apiRateLimiterUserDetail, getUserDetails);
 
 // Get all users with pagination

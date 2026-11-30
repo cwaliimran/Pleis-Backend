@@ -15,7 +15,7 @@ const createMenu = async (req, res) => {
     description = "",
     organization,
     companyOrganizer,
-    status = "active",
+    status = "draft",
     startDate,
     venue,
   } = req.body;
@@ -40,6 +40,25 @@ const createMenu = async (req, res) => {
       translationKey: "start_date_invalid_format",
     });
   }
+
+  // Create never accepts Active — only Draft or Inactive. Active is an edit-only transition
+  // (or date-based activation from Inactive).
+  if (!["draft", "inactive"].includes(status)) {
+    return sendResponse({
+      res,
+      statusCode: 400,
+      translationKey: "menu_create_status_must_be_draft_or_inactive",
+    });
+  }
+
+  if (moment(startDate, "YYYY-MM-DD", true).isBefore(moment().startOf("day"))) {
+    return sendResponse({
+      res,
+      statusCode: 400,
+      translationKey: "start_date_cannot_be_in_the_past",
+    });
+  }
+
   let data = {
     title,
     description,
@@ -49,9 +68,6 @@ const createMenu = async (req, res) => {
     startDate,
     venue,
   };
-
-  //convert organization to array if it's not
-  data.organization = [data.organization];
 
   try {
     const menu = await menusService.createMenu(data);
