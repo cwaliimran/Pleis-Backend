@@ -401,6 +401,49 @@ const getUserByFilters = async (req, res) => {
   });
 };
 
+/** Loyalty wallet + reservation made/used for a guest inside one company. */
+const getUserCompanyStatus = async (req, res) => {
+  const { userId, companyOrganizer } = req.params;
+
+  if (
+    !validateParams(req, res, {
+      pathParams: ["userId", "companyOrganizer"],
+      objectIdFields: ["userId", "companyOrganizer"],
+    })
+  )
+    return;
+
+  // Organizers only see status inside their own company.
+  if (
+    req.user?.userType === "organizer" &&
+    String(req.user._id) !== String(companyOrganizer)
+  ) {
+    return sendResponse({
+      res,
+      statusCode: 403,
+      translationKey: "unauthorized_to_perform_this_action",
+    });
+  }
+
+  try {
+    const data = await usersService.getUserCompanyStatus(userId, companyOrganizer);
+    return sendResponse({
+      res,
+      statusCode: 200,
+      translationKey: "user_company_status_fetched_successfully",
+      data,
+    });
+  } catch (err) {
+    const readable = getReadableErrorMessage(err);
+    return sendResponse({
+      res,
+      statusCode: 500,
+      translationKey: readable.message,
+      error: readable,
+    });
+  }
+};
+
 // Setup 2FA (get QR code)
 const setupTwoFAController = async (req, res) => {
   const user = req.user;
@@ -556,4 +599,5 @@ module.exports = {
   createUserInterests,
   getUserInterestsByUserId,
   getUserByFilters,
+  getUserCompanyStatus,
 };

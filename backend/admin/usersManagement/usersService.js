@@ -555,6 +555,47 @@ const getUserByFilters = async (filter = {}) => {
   return formatUserResponse(user);
 };
 
+/**
+ * Guest status inside one company: loyalty wallet (same as app /wallet/:id) plus
+ * reservation made/used counts for the reservation form profile panel.
+ * used = checked in (or legacy completed) — the guest actually attended.
+ */
+const getUserCompanyStatus = async (userId, companyOrganizer) => {
+  const { getUserCompanyWallet } = require("../../app/loyalty/clubMembers/clubMembersService");
+  const { UserReservations } = require("@UserReservationsModel");
+
+  const baseMatch = {
+    userId,
+    companyOrganizer,
+    status: { $ne: "deleted" },
+  };
+
+  const [wallet, made, used] = await Promise.all([
+    getUserCompanyWallet(userId, companyOrganizer),
+    UserReservations.countDocuments(baseMatch),
+    UserReservations.countDocuments({
+      ...baseMatch,
+      status: { $in: ["checkedIn", "completed"] },
+    }),
+  ]);
+
+  const loyaltyTier = wallet?.level?.title || null;
+
+  return {
+    wallet,
+    membershipStatus: wallet?.status || null,
+    loyaltyTier,
+    points: wallet?.points ?? 0,
+    reservationsMade: made,
+    reservationsUsed: used,
+    reservations: {
+      made,
+      used,
+      label: `${made}/${used}`,
+    },
+  };
+};
+
 const getUserDetailsForQRService = async (id) => {
   let data = await userRepo.getUserDetailsForQRRepo(id);
   // let formattedData = data?.toObject?.() ?? data;
@@ -660,6 +701,7 @@ module.exports = {
   updateUser,
   deleteUser,
   getUserByFilters,
+  getUserCompanyStatus,
   setupTwoFA,
   confirmTwoFA,
   disableTwoFA,

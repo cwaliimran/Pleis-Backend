@@ -5,24 +5,56 @@ const { default: mongoose } = require("mongoose");
 const MenuItems = require("@MenuItemsModel");
 const { activeMenuQueue } = require("../../../bullmq/queues");
 
-async function scheduleMenuActivation(organizationId, menuId, startDate) {
-  const delay = new Date(startDate).getTime() - Date.now();
+const activationJobId = (menuId) => `activate-menu-${menuId}`;
 
+/**
+ * Date-based auto-activation is only for inactive menus.
+ * Draft menus must never become active from a start date — only a manual
+ * status change (or creating/updating as inactive) can schedule activation.
+ */
+async function cancelMenuActivation(menuId) {
+  const jobId = activationJobId(menuId);
+  const existing = await activeMenuQueue.getJob(jobId);
+  if (existing) await existing.remove();
+}
+
+async function scheduleMenuActivation(organizationId, menuId, startDate) {
+  if (!organizationId || !menuId || !startDate) return;
+
+  await cancelMenuActivation(menuId);
+
+  const delay = new Date(startDate).getTime() - Date.now();
   await activeMenuQueue.add(
     "activate-menu",
-    { organizationId, menuId },
+    { organizationId: String(organizationId), menuId: String(menuId) },
     {
       delay: Math.max(delay, 0),
-      jobId: `activate-menu-${menuId}`,
+      jobId: activationJobId(menuId),
     },
   );
 }
+
+/** Schedule only when the menu is inactive and waiting for its start date. */
+async function syncMenuActivationSchedule({ organizationId, menuId, startDate, status }) {
+  if (status === "inactive" && startDate) {
+    await scheduleMenuActivation(organizationId, menuId, startDate);
+    return;
+  }
+  // Draft / active / deleted — never auto-activate from the calendar.
+  await cancelMenuActivation(menuId);
+}
+
 // Create menu in a transaction and update organization
 
 const createMenu = async (data) => {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
+    // Schema stores a single organization id (not an array).
+    if (Array.isArray(data.organization)) {
+      data.organization = data.organization[0] || null;
+    }
+
     // Only deactivate old menus if organization is provided
     if (data.status === "active" && data.organization) {
       await Menus.updateMany(
@@ -35,14 +67,19 @@ const createMenu = async (data) => {
     // Create new menu
     const menu = new Menus(data);
     await menu.save({ session });
-    if (data.startDate) {
-      await scheduleMenuActivation(data.organization, menu._id, data.startDate);
-    }
 
-
-    // Commit transaction
+    // Commit before enqueueing so a Redis hiccup cannot leave the HTTP call hanging
+    // on an uncommitted transaction.
     await session.commitTransaction();
     session.endSession();
+
+    await syncMenuActivationSchedule({
+      organizationId: menu.organization,
+      menuId: menu._id,
+      startDate: menu.startDate,
+      status: menu.status,
+    });
+
     return menu;
   } catch (err) {
     // Rollback transaction if anything fails
@@ -160,4 +197,7 @@ module.exports = {
   findByIdAndUpdate,
   getMenuNamesByCompanyOrganizer,
   isOrderingEnabled,
+  scheduleMenuActivation,
+  cancelMenuActivation,
+  syncMenuActivationSchedule,
 };

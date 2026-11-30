@@ -86,6 +86,7 @@ const getOrganizationsAsStaff = async (userId) => {
         staff: 1,
         creator: 1,
         currentVenue: 1,
+        operatingHours: 1,
       },
     },
   ]);
