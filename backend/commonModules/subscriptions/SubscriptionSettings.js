@@ -39,9 +39,21 @@ const commissionSchema = new mongoose.Schema({
   orderingCommission: { type: Number, default: 0 },
   ticketingCommission: { type: Number, default: 0 },
   reservationCommission: { type: Number, default: 0 },
-  /** Tip (napojnica) commission on ordering tips — used by payout split. */
+  /**
+   * Processing fee (Subscription v3.5 §1.1): % of the amount Pleis actually
+   * captures, ordering and reservations only. Empty → platform default
+   * (PLEIS_PROCESSING_RATE, else 1.5 % as in the prototype).
+   */
+  processingFee: { type: Number, default: undefined },
+  /** Reservation commission floor and cap, EUR (Price Management "Reservation floor & cap"). */
+  reservationCommissionFloor: { type: Number, default: undefined },
+  reservationCommissionCap: { type: Number, default: undefined },
+  /**
+   * RETIRED by Subscription v3.0 §1.1: the tip carries the processing fee and no
+   * commission, and off-app orders carry the ordering commission. No longer read
+   * by the ledger (stored values are kept).
+   */
   tipCommission: { type: Number, default: 0 },
-  /** Off-app / cash ordering commission — used by off-app fiscalize batch. */
   offAppOrderingCommission: { type: Number, default: 0 },
 });
 // ---------------------------------------------------------

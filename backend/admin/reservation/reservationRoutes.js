@@ -78,6 +78,13 @@ router.put("/change-timing", roleMiddleware(["admin", "staff", "organizer", "man
 
 // Update an existing Reservation
 router.put("/:id", roleMiddleware(["admin", "staff", "organizer", "manager"]), updateReservation);
+// what cancelling a confirmed reservation costs (refund, fees, penalty)
+router.get(
+  "/:id/cancel-preview",
+  roleMiddleware(["admin", "staff", "organizer", "manager"]),
+  apiRateLimiter,
+  require("../../commonModules/reservations/reservationCancelPreviewRoute").cancelPreviewHandler,
+);
 // cancel user reservation
 router.put("/updateStatus/:id/:value", roleMiddleware(["admin", "staff", "organizer", "manager"]), updateUserReservationStatus);
 

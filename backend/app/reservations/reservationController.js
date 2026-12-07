@@ -363,6 +363,22 @@ const cancelReservation = async (req, res) => {
   }
 };
 
+const getCancelPreview = async (req, res) => {
+  if (!validateParams(req, res, { pathParams: ["id"], objectIdFields: ["id"] })) return;
+  try {
+    const data = await reservationService.getCancelPreview(req.params.id, req.user._id);
+    return sendResponse({ res, statusCode: 200, translationKey: "success", data });
+  } catch (error) {
+    const readableError = getReadableErrorMessage(error);
+    return sendResponse({
+      res,
+      statusCode: error.statusCode || readableError.statusCode || 500,
+      translationKey: readableError.message,
+      error,
+    });
+  }
+};
+
 const getReservationSlots = async (req, res) => {
   const { date, organization } = req.query;
   const userId = req.user._id;
@@ -440,6 +456,7 @@ module.exports = {
   transferReservation,
   acceptReservationChange,
   cancelReservation,
+  getCancelPreview,
   getReservationSlots,
   getTodayReservationVoucher,
 };

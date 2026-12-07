@@ -27,10 +27,12 @@ function nextRefundStatus({ originalAmount, alreadyRefunded = 0, thisRefundAmoun
  * Approved only when the reply's status is "approved" (the HTTP code is not relied on).
  *
  * Returns { outcome: "approved" | "declined", response } on a definite answer.
+ * knownRefundIds: Monri ids of refunds already recorded on this payment; an
+ * answer carrying one of them (or another amount) means no new refund was made.
  * Throws with code MONRI_REFUND_UNKNOWN when the answer is unknown (timeout,
  * 5xx, Cloudflare 52x): the refund must then not be retried blind (§6.9).
  */
-async function refundViaMonri({ orderNumber, amountCents, currency = "EUR" }) {
+async function refundViaMonri({ orderNumber, amountCents, currency = "EUR", knownRefundIds = [] }) {
   const amount = String(Math.round(Number(amountCents)));
   const digest = crypto
     .createHash("sha1")
@@ -92,7 +94,17 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR" }) {
   };
   console.log("[monri-refund]", JSON.stringify({ orderNumber, ...summary }));
 
-  if (summary.status === "approved") return { outcome: "approved", response: summary };
+  if (summary.status === "approved") {
+    // Monri answers a second refund on the same order with the FIRST refund
+    // (same id, its amount): nothing new was refunded (plan 02-refunds §0).
+    const sameAmount = Number(summary.amount) === Number(amount);
+    const isRefund = !summary.transaction_type || String(summary.transaction_type).toLowerCase() === "refund";
+    const seen = summary.id != null && (knownRefundIds || []).map(String).includes(String(summary.id));
+    if (!sameAmount || !isRefund || seen) {
+      return { outcome: "declined", reason: "monri_returned_earlier_refund", response: summary };
+    }
+    return { outcome: "approved", response: summary };
+  }
   // A definite "no": status decline / invalid, or a 4xx with an error document
   // (406 Not Acceptable, 422 "Invalid order_number", …). Only 5xx / Cloudflare
   // 52x / no reply leave the outcome unknown.

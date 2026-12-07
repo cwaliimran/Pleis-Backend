@@ -12,6 +12,15 @@ function isApprovedMonriResponse(payload = {}) {
   return code === "0000" || code === "000";
 }
 
+/**
+ * After a refund, Monri's order status (`/orders/show`) describes the refund,
+ * not the purchase: transaction_type "refund", amount = the refunded amount,
+ * response_code 0000. It must never be read as an approved capture.
+ */
+function isRefundMonriResponse(payload = {}) {
+  return String(payload?.transaction_type || "").toLowerCase() === "refund";
+}
+
 function isDeclinedMonriResponse(payload = {}) {
   if (isApprovedMonriResponse(payload)) return false;
   if (payload.status === "declined" || payload.status === "denied" || payload.status === "failed") {
@@ -144,6 +153,7 @@ function buildDummyMonriSuccessRequest({
 
 module.exports = {
   isApprovedMonriResponse,
+  isRefundMonriResponse,
   isDeclinedMonriResponse,
   getRawSuccessUrlWithoutDigest,
   verifyMonriSuccessDigest,

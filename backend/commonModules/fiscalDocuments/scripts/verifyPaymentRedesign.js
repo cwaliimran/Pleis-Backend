@@ -839,7 +839,13 @@ function stepRefundAndFields() {
     tipAmount: 1.5,
     paymentStatus: "paid",
   });
-  assert(ledger.schemaVersion === 5 && ledger.amountCents === 1250, "ledger v5 writer");
+  // Logging Schema v17: rows carry schemaVersion 17 and a purchase entryKey.
+  assert(ledger.schemaVersion === 17 && ledger.amountCents === 1250, "ledger v17 writer");
+  assert(
+    ledger.entryKey === "purchase:ORDERING:000000000000000000000001" &&
+      ledger.transactionType === "ordering_purchase",
+    "ledger v17 entryKey + transactionType",
+  );
   assert(ledger.tipAmountCents === 150, "ledger stores tip cents");
   assert(ledger.payoutStatus === "PENDING", "ordering capture is PENDING");
   assert(ledger.fiscalizationStatus === "NOT_FISCALIZED", "fiscalization default");

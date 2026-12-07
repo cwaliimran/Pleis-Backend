@@ -1,0 +1,195 @@
+REFUND RULES REFERENCE
+======================
+
+Explanatory texts from prototype v12.8 (and the Monri v1.9 / Payout v16 specs) that
+describe how refunds work. They were shown in the admin panel while the refund
+screens were being built and have been removed from the UI (2026-12-07): they
+explain logic, they are not messages for users. Each entry says what the text
+said, where it was shown, and where the backend does it, so the rules can be
+checked step by step later.
+
+Paths are relative to backend/commonModules/paymentsIntegrations/refunds/ unless
+they start with backend/ or a project name.
+
+
+1. ROW MENU "Refund via Monri" (admin: transaction-history-v2 row menu)
+-----------------------------------------------------------------------
+
+1.1 "Before payout: the reverse row nets with <id> in the same statement. Up to €X, all or part."
+    Rule: a refund adds a reverse row linked to the original (linkedEntryId). Before
+    payout the reverse row copies the original's payout state, so the statement that
+    selects the original also selects the refund and they net out.
+    Code: refundEngine.js startRefund (reverse row: payoutStatus copied from the
+    original unless afterPayout); refundAmounts.js refundableOf (the "up to" amount).
+
+1.2 "After payout: still through Monri; the reverse row lands in the next statement."
+    Rule: once the original is PAID, the reverse row is PENDING and eligible at once;
+    the next statement picks it up as a negative row (a negative position is carried).
+    Code: refundEngine.js startRefund (afterPayout → payoutStatus PENDING, payoutEligibleAt now).
+
+1.3 Reasons the action is disabled (prototype refundState). Shown now only inside the
+    dialog, from the server, as short messages (admin refund-messages.ts):
+      - row is a refund / penalty / commission / carry row: nothing to refund
+      - paid outside Pleis (cash, organizer POS): nothing passed through Monri
+      - nothing captured, already refunded in full
+      - a refund pending at Monri (one at a time per original)
+      - subscription and ticket refunds: superadmin only
+      - reservation voucher not issued, not active, or partly spent
+      - excluded from payout: revert the exclusion first
+      - sits in a PENDING statement: cancel that statement first
+    Code: refundContext.js blockedReason; refundEligibility.js assertEligible;
+    admin row check canRefund() in transaction-history-table-row.tsx mirrors the
+    cheap ones so the item is greyed out.
+
+
+2. REFUND DIALOG (admin: refund-transaction-modal.tsx)
+------------------------------------------------------
+
+2.1 "Before payout. Pleis refunds through Monri, to the method that paid (…). The reverse
+    row nets with <id> in the same statement. Documents are issued only after Monri approves."
+2.2 "After payout. Paid out in <statement>. Pleis still refunds through Monri, to the method
+    that paid. The reverse row is PENDING, eligible at once, and lands in the next statement;
+    a negative position there is carried forward."
+    Code: as 1.1 / 1.2; refund to the paying method = Monri refund on the original
+    order_number (refundEngine.js callMonri / sendToMonri, monri/refundService.js).
+
+2.3 "Refundable now … all or part, no time limit" / "not in a statement" / "statement <id>"
+    Rule: partial refunds are allowed (ordering: items or amount; ticketing: per ticket;
+    reservation and subscription: whole only); no time limit.
+    Code: refundAmounts.js computeRefund (whole-only modules, refund_exceeds_refundable);
+    refundItems.js priceItems (lines priced by the server, a line refunded once cannot
+    be picked again).
+
+2.4 "The service fee is never refunded and its invoice stays." (tickets)
+    Code: refundAmounts.js refundableOf (TICKETING: total = captured − service fee).
+    Phase 5 issues the ticket storno / correction; the service fee invoice is untouched.
+
+2.5 "The whole prepayment · voucher <code> is cancelled" (reservations)
+    Code: refundSideEffects.js recordReservation (voucher → cancelled with
+    resolutionReason; reason reservation_cancelled_by_organizer also cancels the
+    reservation and writes the penalty row once).
+
+2.6 "Reason · required · sets who caused the refund" and the cause sub-texts:
+      organizer → "pays the processing fee of the refund"
+      pleis     → "nobody pays it, Pleis carries the Monri fees"
+      guest     → "pays both processing fees"
+    Rule: the reason code sets refund_caused_by; the cause is never typed in.
+    Code: reasonCodes.js REASONS (cause per reason), MODULE_DIALOG_REASONS (reasons per
+    module, prototype reasonsFor), DEFAULT_REASON.
+
+2.7 "What happens" rows (replaced by a short Summary: refunded, refund to guest, fees,
+    penalty, still refundable):
+    - "What is refunded … C = €X"                          → refundAmounts.js computeRefund (C)
+    - "C less P1 and P2, kept as the cancel fee" (guest)    → computeRefund cause guest:
+                                                              guestGets = C − P1 − P2
+    - "Only status approved counts as success."             → refundEngine.js applyApproved
+                                                              (only Monri status approved approves)
+    - "P2 = rate × C · charged to the organizer on the reverse row" /
+      "kept from the guest with P1" / "not charged; P1 is returned to the organizer"
+                                                            → computeRefund organizerNet by cause:
+                                                              organizer −(C − commission_C + P2)
+                                                              pleis/guest −(C − commission_C − P1)
+    - "Reverse row <type>_refund · Monri refund · cause … gross · commission returned"
+                                                            → refundEngine.js startRefund (reverse
+                                                              PaymentLedgerEntry, entryKey refund:<attemptId>)
+    - "Penalty · three times the commission the reservation would carry · its own row"
+                                                            → refundAmounts.js reservationPenaltyRow
+                                                              (3 × min(max(rate × prepaid, floor), cap));
+                                                              refundEngine.js recordReservationCancelPenalty
+                                                              (entryKey res_penalty:<reservationId>, once)
+    - "Original → refunded / stays completed, €X still refundable · its amounts never change"
+                                                            → refundEngine.js applyApproved (original
+                                                              refundedBaseCents += C; status refunded
+                                                              only when fully refunded)
+    - "Documents … Cancellation confirmation; the payment confirmation set to CANCELLED /
+      stays until fully refunded · Issued only after Monri approves"
+                                                            → refundSideEffects.js cancelConfirmation
+                                                              (on the closing refund only)
+    - "N ticket(s) cancelled, QR invalid at once"            → refundSideEffects.js recordTicketing
+    - "Refund email Odluka o povratu sredstava · Sent once, after Monri approves"
+                                                            → refundEmail.js sendRefundEmail
+                                                              (refund.emailSentAt claimed once)
+    - "Payout: Reverse row PENDING, eligible now … / inherits <state> and is selected
+      together with <id>"                                   → as 1.1 / 1.2
+    - "Guest: Loyalty points earned on the refunded part are reversed."
+                                                            → refundSideEffects.js reverseLoyalty
+                                                              (proportional, remainder on close)
+
+2.8 Confirmation step lines removed: "Original <id> becomes refunded / stays completed",
+    "Documents: …", "Refund email Odluka o povratu sredstava to <email>",
+    "Monri returns the money to the guest." (kept: "A refund cannot be undone.")
+    Code: as 2.7.
+
+2.9 Toast "Refund sent to Monri. Nothing is issued and no email is sent until Monri approves."
+    (now "Refund sent to Monri.")
+    Code: refundEngine.js sendToMonri (pending / retry / unknown / waiting_live_switch);
+    side effects run in runSideEffects only after applyApproved.
+
+
+3. CANCEL EVENT DIALOG (admin: sections/event/cancel-event-modal.tsx)
+---------------------------------------------------------------------
+
+3.1 "Every ticket stops scanning at once. Each guest receives the refund email after Monri approves."
+    Code: eventCancel.js refundEventPurchases → startRefund per purchase (reason
+    event_cancelled, key auto:TICKETING:<orderId>:event_cancelled);
+    refundSideEffects.js recordTicketing (bookings cancelled); free / unpaid tickets
+    cancelled directly in refundEventPurchases.
+3.2 "… They are refunded once that clears." (purchases in a PENDING statement)
+    Code: eventCancel.js resumeEventCancelRefunds (5-minute refund cron in
+    backend/config/cron/index.js; event.cancellation.refundsDoneAt stays null until all start).
+3.3 "Monri returns the money to the guests." (kept: "Cancelling an event cannot be undone.")
+
+
+4. RESERVATION CANCEL (admin: reservation-view-v2.tsx)
+------------------------------------------------------
+
+4.1 Old text, now wrong: "<guest> has paid the minimum spend. If the free cancellation
+    window is closed, the prepayment is already with the organizer: the organizer refunds
+    the guest directly and the commission is reversed on the next statement."
+    Now: a confirmed reservation cancelled by the organizer side is refunded through Monri
+    with a penalty; the dialog shows the amounts from GET …/reservations/:id/cancel-preview.
+    Code: reservationCancel.js reservationCancelPreview / assertCancelRefundable /
+    afterOrganizerCancel; backend/commonModules/reservations/reservationStatusService.js
+    changeReservationStatus.
+
+
+5. FLAGS (backend .env)
+-----------------------
+REFUNDS_V19_ENABLED                      refund engine and dialog
+MONRI_LIVE_REFUND_ENABLED                Monri refunds on the live switch
+MONRI_MULTIPLE_REFUNDS_PER_PAYMENT       Monri account allows more than one refund per payment
+TICKET_REFUNDS_ENABLED                   per-ticket refunds (phase 5: ticket storno)
+EVENT_CANCEL_REFUNDS_ENABLED             Cancel event (phase 5: ticket storno)
+GUEST_RESERVATION_CANCEL_REFUND_ENABLED  guest cancel in the free window (phase 5: cancel fee invoice)
+MONRI_REFUND_STUB                        non-production test answer: approved | declined | unknown | not_delivered
+
+
+6. AUTOMATIC REFUNDS AND CHARGEBACKS (no UI text; rules only)
+-------------------------------------------------------------
+
+6.1 Late capture: Monri captured after the order / reservation / ticket order was closed
+    (expired, cancelled, rejected). Recorded as a purchase, never fulfilled, refunded in full
+    with late_capture (cause pleis). Tickets: the service fee goes back too (no ticket was
+    issued), taken from Pleis's share, never from the organizer.
+    Code: lateCapture.js refundLateCapture; menuOrderFinalizerService.js (late capture branch)
+    → orderRefundService.refundViaEngine; reservationOrderFinalizerService.js and
+    ticketingOrderFinalizerService.js (late capture branches); paymentWebhookService.js
+    (lateCaptureOnClosedOrder: no sockets, no confirmation); refundAmounts.js computeRefund
+    (serviceFeeBack for TICKETING late_capture).
+
+6.2 Amount mismatch: Monri captured more or less than expected. More: the order is fulfilled
+    with the expected amount and the extra is refunded. Less: nothing is fulfilled and all of
+    it is refunded. Reason duplicate_or_mismatch, cause pleis. The unexpected money has its own
+    purchase row (extra_capture:<orderNumber>, no commission, EXCLUDED) so the organizer is
+    never touched; only the refund email goes out.
+    Code: mismatchedCapture.js handleMismatchedCapture; monri/monriReconcileService.js
+    reconcileOne; MonriTransaction.capturedAmount / mismatchHandledAt; refundEngine.js
+    (captured amount check, Monri row refunded only when everything captured went back);
+    refundSideEffects.js runSideEffects (extra_capture: email only).
+
+6.3 Chargeback: the guest's bank took the money back. Superadmin only, a note is required,
+    no Monri call, no push, no refund email. Before payout the original and its reverse row
+    are EXCLUDED with reason CHARGEBACK; after payout the original stays PAID and the reverse
+    row is EXCLUDED with CHARGEBACK_AFTER_PAYOUT for the manual adjustment.
+    Code: refundRoutes.js POST /chargeback; refundEngine.js startRefund (channel chargeback),
+    applyApproved (keeps it EXCLUDED); refundEligibility.js (superadmin only).

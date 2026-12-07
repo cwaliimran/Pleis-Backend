@@ -252,11 +252,14 @@ const getOrderDetails = async (req, res) => {
       return sendResponse({ res, statusCode: 404, translationKey: "order_not_found" });
     }
     const { order } = result;
+    // Refund state for the guest app: processing / partly refunded / refunded (Monri v1.9 §6).
+    const { refundSummaryFor } = require("../../../commonModules/paymentsIntegrations/refunds/refundSummary");
+    const refundSummary = await refundSummaryFor({ module: "ORDERING", orderId: order._id || id }).catch(() => null);
     return sendResponse({
       res,
       statusCode: 200,
       translationKey: "order_details_fetched_successfully",
-      data: order,
+      data: { ...(typeof order.toObject === "function" ? order.toObject() : order), refundSummary },
     });
   } catch (error) {
     const readableError = getReadableErrorMessage(error);
@@ -272,7 +275,19 @@ const getOrderDetails = async (req, res) => {
 const getUserOrders = async (req, res) => {
   try {
     const { page, limit } = parsePaginationParams(req);
-    const { orders, meta } = await orderService.getUserOrders(req.user._id, page, limit);
+    const { orders: rawOrders, meta } = await orderService.getUserOrders(req.user._id, page, limit);
+    // Partly refunded / refund processing on the order list (Monri v1.9 §6).
+    const { refundSummariesFor } = require("../../../commonModules/paymentsIntegrations/refunds/refundSummary");
+    const list = Array.isArray(rawOrders) ? rawOrders : [];
+    const summaries = await refundSummariesFor({ module: "ORDERING", orderIds: list.map((o) => o._id).filter(Boolean) }).catch(
+      () => new Map(),
+    );
+    const orders = Array.isArray(rawOrders)
+      ? list.map((o) => {
+          const plain = typeof o.toObject === "function" ? o.toObject() : o;
+          return { ...plain, refundSummary: summaries.get(String(plain._id)) || null };
+        })
+      : rawOrders;
 
     return sendResponse({
       res,

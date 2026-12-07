@@ -1350,6 +1350,15 @@ exports.refundPayment = async (req, res) => {
     if (req.user?.userType !== "admin") {
       return sendResponse({ res, statusCode: 403, translationKey: "refund_not_allowed" });
     }
+    // Monri v1.9: refunds go through the refund engine (reverse row, RF number, email).
+    if (process.env.REFUNDS_V19_ENABLED === "true") {
+      return sendResponse({
+        res,
+        statusCode: 410,
+        translationKey: "refund_endpoint_moved",
+        data: { use: "POST /admin/refunds (preview: POST /admin/refunds/preview)" },
+      });
+    }
     if (!isLiveRefundEnabled()) {
       return sendResponse({
         res,

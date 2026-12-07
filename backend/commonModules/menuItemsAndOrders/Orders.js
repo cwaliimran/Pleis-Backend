@@ -281,4 +281,8 @@ OrdersSchema.pre("save", function (next) {
   next();
 });
 
+// Module pages (Ordering history): the scope's orders, newest first.
+OrdersSchema.index({ organization: 1, createdAt: -1 });
+OrdersSchema.index({ createdAt: -1 });
+
 module.exports = mongoose.model("MenuOrders", OrdersSchema);

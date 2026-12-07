@@ -39,6 +39,10 @@ router.get("/organization/:organization", apiRateLimiter, getMinimalEventsInfo);
 router.get("/companyOrganizer/:companyOrganizer", apiRateLimiter, getEventbycompanyOrganizer);
 
 //get event details
+// Cancel event: refunds every paid ticket purchase (Monri v1.9 §6.10)
+router.get("/:id/cancel-preview", roleMiddleware(["organizer", "admin", "manager"]), apiRateLimiter, require("../../commonModules/paymentsIntegrations/refunds/eventCancelRoutes").preview);
+router.post("/:id/cancel", roleMiddleware(["organizer", "admin", "manager"]), apiRateLimiter, require("../../commonModules/paymentsIntegrations/refunds/eventCancelRoutes").cancel);
+
 router.get("/:id", getEventDetails);
 
 //get event analytics

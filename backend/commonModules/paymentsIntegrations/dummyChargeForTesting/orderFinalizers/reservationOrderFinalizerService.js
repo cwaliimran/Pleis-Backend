@@ -61,6 +61,54 @@ const reservationOrderFinalizerService = async ({ reservationId, result }) => {
 
     menuOrder = userReservation.preOrderMenuItemsOrder;
 
+    // Late capture (Monri v1.9 §6.4): the reservation was closed (payment hold
+    // expired, cancelled, rejected) before Monri captured. Record the payment,
+    // never confirm it or issue a voucher, and refund it in full after commit.
+    if (
+      result.status === "paid" &&
+      ["cancelled", "rejected"].includes(userReservation.status) &&
+      !["paid", "refunded"].includes(userReservation.paymentDetails?.paymentStatus)
+    ) {
+      await UserReservations.updateOne(
+        { _id: reservationId },
+        {
+          $set: {
+            "paymentDetails.paymentStatus": "paid",
+            "paymentDetails.transactionId": result.transactionId || null,
+            ...(result.paymentMethod && { "paymentDetails.paymentMethod": result.paymentMethod }),
+          },
+          $push: {
+            reservationChanges: {
+              changedBy: null,
+              action: "paymentStatusChanged",
+              oldValue: userReservation.paymentDetails?.paymentStatus || "pending",
+              newValue: "paid",
+              reason: "Paid after the reservation was closed · refunded",
+              createdAt: new Date(),
+            },
+          },
+        },
+        { session },
+      );
+      await session.commitTransaction();
+      committed = true;
+      console.error(`[late_capture] reservation ${reservationId} was ${userReservation.status} when Monri captured it — refunding`);
+      await syncMonriTransactionStatus(reservationId, "paid", {
+        ...(result.transactionId && { monriTransactionId: String(result.transactionId) }),
+      }).catch((err) => console.error("[monri-sync] reservation late capture:", err.message));
+      const { refundLateCapture } = require("../../refunds/lateCapture");
+      fireAndForget(
+        refundLateCapture({
+          module: "RESERVATION",
+          orderId: reservationId,
+          transactionId: result.transactionId || null,
+          paymentMethod: result.paymentMethod,
+        }),
+        "RESERVATION_LATE_CAPTURE_REFUND",
+      );
+      return;
+    }
+
     // ==========================
     // ✅ PAYMENT SUCCESS
     // ==========================

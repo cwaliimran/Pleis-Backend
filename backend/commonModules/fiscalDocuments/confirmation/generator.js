@@ -280,7 +280,8 @@ async function regenerateAndStore(record, input) {
   view.documentUrl = record.pdfFileUrl;
   view.documentHash = documentHash;
   // Do not double-send on PDF regenerate; resend must be explicit.
-  if (!record.emailSentAt || input.forceResend === true) {
+  // skipEmail: the refund engine (v1.9) sends the refund decision email instead.
+  if (input.skipEmail !== true && (!record.emailSentAt || input.forceResend === true)) {
     await emailConfirmation(record, input, view);
   }
   return record;

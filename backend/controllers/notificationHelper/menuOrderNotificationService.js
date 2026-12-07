@@ -45,6 +45,14 @@ const MENU_NOTIFICATION_MAP = {
     bodyValues: (order) => ({ orderNumber: order.orderNumber }),
   },
 
+  // Monri v1.9 §6.3: part of the payment went back to the guest.
+  MENU_ORDER_PARTIALLY_REFUNDED: {
+    type: NotificationTypes.MENU_ORDER_REFUNDED,
+    titleKey: "menu_order_partially_refunded_title",
+    bodyKey: "menu_order_partially_refunded_body",
+    bodyValues: (order) => ({ orderNumber: order.orderNumber }),
+  },
+
   MENU_ORDER_SENT: {
     type: NotificationTypes.MENU_ORDER_SENT,
     titleKey: "menu_order_sent_title",
@@ -70,6 +78,7 @@ const sendMenuOrderNotification = async ({
   orderId,
   action,
   userIds = [],
+  values = {},
 }) => {
   try {
     if (!orderId || !action) return;
@@ -103,7 +112,7 @@ const sendMenuOrderNotification = async ({
       recipientIds: userIds,
       titleKey: config.titleKey,
       bodyKey: config.bodyKey,
-      bodyValues: config.bodyValues ? config.bodyValues(order) : {},
+      bodyValues: { ...(config.bodyValues ? config.bodyValues(order) : {}), ...values },
       data: {
         type: config.type,
         orderId,

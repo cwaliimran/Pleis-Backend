@@ -86,7 +86,13 @@ const updateEventService = async (eventId, payload, mode = "single") => {
     if (data.preOrdersEnabled !== undefined)
       doc.preOrdersEnabled = data.preOrdersEnabled;
 
-    if (data.basicInfo?.status !== undefined)
+    // A cancelled event stays cancelled (its tickets are refunded), and only the
+    // Cancel event action cancels one, so the refunds always run.
+    if (
+      data.basicInfo?.status !== undefined &&
+      doc.status !== "cancelled" &&
+      data.basicInfo.status !== "cancelled"
+    )
       doc.status = data.basicInfo.status;
     if (data.feedbackEnabled !== undefined)
       doc.feedbackEnabled = data.feedbackEnabled;

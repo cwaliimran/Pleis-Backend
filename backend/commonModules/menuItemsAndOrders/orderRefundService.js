@@ -50,12 +50,22 @@ function isRefundableThroughPleis(order) {
   return isPleisMethod(order.paymentMethod) || order.paymentMethod === "voucher" || voucherPaid;
 }
 
-/** §6.2: Pleis refunds only before payout. Throws 409 when the money already moved on. */
+const refundsV19 = () => process.env.REFUNDS_V19_ENABLED === "true";
+
+/**
+ * v1.4 §6.2: Pleis refunds only before payout. Throws 409 when the money already moved on.
+ * v1.9 (REFUNDS_V19_ENABLED): after payout is allowed (the reverse row goes to the
+ * next statement); only an order inside a statement still being paid is blocked.
+ */
 async function assertRefundablePayoutState(orderId) {
   const entry = await PaymentLedgerEntry.findOne({ orderId, module: "ORDERING" })
     .select("payoutStatus statementId")
     .lean();
   if (!entry) return;
+  if (refundsV19()) {
+    if (entry.statementId && entry.payoutStatus !== "PAID") throw httpError(409, "refund_blocked_by_statement");
+    return;
+  }
   if (entry.payoutStatus === "PAID") {
     throw httpError(409, "refund_after_payout_organizer_refunds");
   }
@@ -122,7 +132,86 @@ function emitRefundUpdate(order) {
  *
  * @returns {{ status: "refunded"|"pending"|"failed", channel?, error? }}
  */
+/**
+ * v1.9: the order is refunded by the refund engine (reverse ledger row, RF
+ * number, loyalty, refund email). The order's refund.* shows the state while
+ * Monri has not approved yet; on approval the engine's side effects set it.
+ * An order with no ledger purchase row (older voucher-only orders) keeps the
+ * v1.4 path.
+ */
+async function refundViaEngine({ orderId, reasonCode, requestedBy }) {
+  const { startRefund } = require("../paymentsIntegrations/refunds/refundEngine");
+  const current = await MenuOrders.findById(orderId).select("paymentStatus refund.status").lean();
+  if (!current) throw httpError(404, "order_not_found");
+  if (current.paymentStatus === "refunded" || current.refund?.status === "refunded") {
+    return { status: "refunded", alreadyDone: true };
+  }
+  const start = () =>
+    startRefund({
+      module: "ORDERING",
+      orderId,
+      mode: "full",
+      reasonCode,
+      actor: { userId: requestedBy || null, role: requestedBy ? "staff" : "system", via: requestedBy ? "staff" : "system" },
+      source: reasonCode === "late_capture" ? "late_capture" : "automatic",
+      idempotencyKey: `auto:ORDERING:${orderId}:${reasonCode}`,
+    });
+  let attempt;
+  try {
+    attempt = await start();
+  } catch (err) {
+    if (err.code !== "original_not_found") throw httpError(err.statusCode || 409, err.code || err.message);
+    // A late capture has no purchase row yet (the webhook skips closed orders): record it, then refund.
+    if (reasonCode !== "late_capture") return null;
+    const { recordPaidCaptureLedger } = require("../paymentsIntegrations/ledger/ledgerWriter");
+    const paid = await MenuOrders.findById(orderId).select("transactionId paymentMethod").lean();
+    await recordPaidCaptureLedger({
+      orderId,
+      orderType: "menuorders",
+      module: "ORDERING",
+      paymentStatus: "paid",
+      paymentMethod: paid?.paymentMethod,
+      providerTransactionId: paid?.transactionId || null,
+    });
+    try {
+      attempt = await start();
+    } catch (retryErr) {
+      if (retryErr.code === "original_not_found") return null;
+      throw httpError(retryErr.statusCode || 409, retryErr.code || retryErr.message);
+    }
+  }
+  const status = attempt.status === "approved" ? "refunded" : attempt.status === "declined" ? "failed" : "pending";
+  if (status !== "refunded") {
+    await MenuOrders.updateOne(
+      { _id: orderId, paymentStatus: "paid" },
+      {
+        $set: {
+          "refund.status": status,
+          "refund.reasonCode": reasonCode,
+          "refund.channel": attempt.channel,
+          "refund.requestedBy": requestedBy || null,
+          "refund.requestedAt": attempt.createdAt || new Date(),
+          "refund.lastError": attempt.monri?.lastError || null,
+          "refund.needsOperations": ["declined", "unknown"].includes(attempt.status),
+        },
+      },
+    );
+  }
+  return {
+    status,
+    channel: attempt.channel,
+    attemptId: attempt._id,
+    refundNumber: attempt.refundNumber || null,
+    ...(status === "refunded" ? {} : { error: attempt.monri?.lastError || attempt.status }),
+  };
+}
+
 async function refundPaidMenuOrder({ orderId, reasonCode, requestedBy = null, skipPayoutCheck = false }) {
+  if (refundsV19()) {
+    const done = await refundViaEngine({ orderId, reasonCode, requestedBy });
+    if (done) return done;
+    console.warn(`[order-refund] ${orderId} has no ledger purchase row; v1.4 path`);
+  }
   const order = await MenuOrders.findById(orderId).lean();
   if (!order) throw httpError(404, "order_not_found");
   if (order.refund?.status === "refunded" || order.paymentStatus === "refunded") {
@@ -324,4 +413,5 @@ module.exports = {
   retryDueMenuOrderRefunds,
   isRefundableThroughPleis,
   assertRefundablePayoutState,
+  emitRefundUpdate,
 };

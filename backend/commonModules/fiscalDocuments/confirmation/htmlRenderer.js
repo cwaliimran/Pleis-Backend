@@ -263,4 +263,6 @@ module.exports = {
   formatZagreb,
   formatMoney,
   escapeHtml,
+  stripDataBlock,
+  stripEmbeddedFonts,
 };

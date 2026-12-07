@@ -67,6 +67,8 @@ router.use("/promo-codes", require("../promoCode/promoCodeRoutes"));
 router.use("/transactions", require("../transactions/routes/unifiedTransactionsRoutes"));
 // Money transactions: one row per captured payment, from the ledger (#10, #8)
 router.use("/transaction-ledger", require("../../commonModules/paymentsIntegrations/ledger/transactionList/transactionListRoutes"));
+router.use("/module-history", require("../../commonModules/paymentsIntegrations/ledger/moduleHistory/moduleHistoryRoutes"));
+router.use("/refunds", require("../../commonModules/paymentsIntegrations/refunds/refundRoutes"));
 // thirdPParty
 router.use("/third-party", require("../thirdParty/thirdPartyRoutes"));
 // thirdPParty

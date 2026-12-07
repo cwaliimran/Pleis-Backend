@@ -889,6 +889,22 @@ const createReservation = async (data, session) => {
 
   /* ---------- Save reservation ---------- */
   data.amount = finalReservationAmount;
+  // The free cancellation window is the one in force at booking (Monri v1.9 §7),
+  // not whatever the venue sets later.
+  {
+    const ReservationPreferences = require("@ReservationPreferencesModel");
+    const prefs = await ReservationPreferences.findOne({ organization: data.organizationId })
+      .select("cancellationPolicy")
+      .session(session)
+      .lean();
+    const policy = prefs?.cancellationPolicy || null;
+    data.reservationSnapshot = {
+      ...(data.reservationSnapshot || {}),
+      cancellationPolicy: policy
+        ? { status: policy.status || null, hoursBeforeReservation: Number(policy.hoursBeforeReservation) || 0 }
+        : null,
+    };
+  }
   const userReservation = new UserReservations(data);
 
   await userReservation.save({ session });

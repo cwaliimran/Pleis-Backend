@@ -36,6 +36,8 @@ router.use("/in-app-ordering", require("../../admin/inAppOrdering/inAppOrderingR
 router.use("/transactions", require("../../admin/transactions/routes/unifiedTransactionsRoutes"));
 // Money transactions, organizer visibility (#8): own company, no SA figures
 router.use("/transaction-ledger", require("../../commonModules/paymentsIntegrations/ledger/transactionList/transactionListRoutes"));
+router.use("/module-history", require("../../commonModules/paymentsIntegrations/ledger/moduleHistory/moduleHistoryRoutes"));
+router.use("/refunds", require("../../commonModules/paymentsIntegrations/refunds/refundRoutes"));
 router.use("/notifications", require("../../admin/notifications/notificationsRoutes"))
 router.use("/reservations-analytics", require("../../admin/reservation/reservationAnalytics/reservationAnalyticsRoutes"));
 router.use("/preset-menu", require("../../admin/presetMenu/index"));

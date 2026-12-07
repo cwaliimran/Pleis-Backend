@@ -7,6 +7,7 @@
  */
 
 const mongoose = require("mongoose");
+const { storedSplit } = require("./ledgerV17");
 const PaymentLedgerEntry = require("./PaymentLedgerEntry.model");
 const FiscalizeRun = require("./FiscalizeRun.model");
 const BillkoInvoice = require("../../fiscalDocuments/models/BillkoInvoice.model");
@@ -112,7 +113,7 @@ function groupCommissionByOrganizer(entries, rates) {
   for (const entry of entries) {
     const orgKey = String(entry.companyOrganizer || "");
     if (!orgKey) continue;
-    const split = splitLedgerEntry(entry, rates);
+    const split = storedSplit(entry) || splitLedgerEntry(entry, rates);
     const commissionCents = Math.max(0, Math.round(Number(split.pleisNetCents) || 0));
     // Commission invoice shows commission only — exclude gateway cost from billable
     // by using module commission = received - organizerNet - tip_pass parts.

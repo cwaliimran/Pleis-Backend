@@ -7,7 +7,7 @@ const { checkReservationCapacity } = require("../../admin/reservation/reservatio
 const {
   getReservationPreferencess,
 } = require("../../admin/reservation/reservationPreferences/reservationPreferencesRepository");
-const { evaluateCancellationEligibility } = require("./cancellationPolicy");
+const { evaluateCancellationEligibility, policyForReservation } = require("./cancellationPolicy");
 
 const getOccupancyPercentage = (existingReservation, capacityCheck) => {
   if (typeof existingReservation !== "number" || typeof capacityCheck !== "number") {
@@ -173,12 +173,29 @@ const getUserReservationDetailsService = async (id, timezone) => {
     // Evaluate against raw UTC start times before display formatting.
     const eligibility = evaluateCancellationEligibility(
       reservation,
-      reservation.reservationPreferences?.cancellationPolicy,
+      policyForReservation(reservation, reservation.reservationPreferences?.cancellationPolicy),
     );
 
     // Format the reservation if necessary
     reservation = userReservationsFormatter(reservation, timezone);
     reservation.canCancel = eligibility.canCancel;
+    // Refund of the prepayment, for "Refund processing" / "Refunded" (Monri v1.9 §7).
+    {
+      const RefundAttempt = require("../../commonModules/paymentsIntegrations/refunds/RefundAttempt.model");
+      const last = await RefundAttempt.findOne({ orderId: id, module: "RESERVATION" })
+        .sort({ createdAt: -1 })
+        .select("status refundNumber amounts.guestGetsCents amounts.guestRetainedCents approvedAt")
+        .lean();
+      reservation.refund = last
+        ? {
+            status: last.status === "approved" ? "refunded" : last.status === "declined" ? "declined" : "processing",
+            number: last.refundNumber || null,
+            amountCents: last.amounts?.guestGetsCents ?? null,
+            cancelFeeCents: last.amounts?.guestRetainedCents ?? null,
+            refundedAt: last.approvedAt || null,
+          }
+        : null;
+    }
     reservation.cancellationEligibility = {
       canCancel: eligibility.canCancel,
       reason: eligibility.reason,
@@ -316,49 +333,71 @@ const normalizePaymentStatusForSave = (reservation) => {
     Number(reservation.amount || 0) === 0 ? "paid" : "pending";
 };
 
-const cancelReservation = async (id, userId) => {
+/** The reservation of this guest, and whether it may be cancelled now (booking-time policy). */
+const loadOwnCancellable = async (id, userId) => {
   const reservation = await ReservationRepo.findUserReservationById(id);
-
-  if (!reservation) {
+  if (!reservation || String(reservation.userId) !== String(userId)) {
     const err = new Error("Reservation not found");
     err.statusCode = 404;
     throw err;
   }
-
   const prefsResult = await getReservationPreferencess({
     organization: reservation.organizationId,
   });
-  const cancellationPolicy =
-    prefsResult?.reservationPreferences?.cancellationPolicy || null;
-
+  const cancellationPolicy = policyForReservation(
+    reservation,
+    prefsResult?.reservationPreferences?.cancellationPolicy || null,
+  );
   const eligibility = evaluateCancellationEligibility(reservation, cancellationPolicy);
+  return { reservation, eligibility };
+};
+
+/**
+ * GET /app/reservations/:id/cancel-preview: can the guest cancel, and what comes
+ * back (the prepayment less the cancel fee, Monri v1.9 §7).
+ */
+const getCancelPreview = async (id, userId) => {
+  const { reservation, eligibility } = await loadOwnCancellable(id, userId);
+  const { guestCancelPreview } = require("../../commonModules/paymentsIntegrations/refunds/reservationCancel");
+  const money = eligibility.canCancel ? await guestCancelPreview({ reservation, userId }) : null;
+  return {
+    canCancel: eligibility.canCancel && !money?.refused,
+    reason: eligibility.reason || (money?.refused ? money.refused.code : null),
+    hoursBeforeReservation: eligibility.hoursBeforeReservation,
+    paid: Boolean(money?.paid),
+    refundEnabled: Boolean(money?.refundEnabled),
+    prepaidCents: money?.prepaidCents ?? null,
+    refundCents: money?.guestGetsCents ?? null,
+    cancelFeeCents: money?.cancelFeeCents ?? null,
+    paymentMethod: money?.paymentMethod || null,
+    cardBrand: money?.cardBrand || null,
+    cardLast4: money?.cardLast4 || null,
+  };
+};
+
+const cancelReservation = async (id, userId) => {
+  const { reservation, eligibility } = await loadOwnCancellable(id, userId);
   if (!eligibility.canCancel) {
+    // Outside the free window (or not cancellable at all): the app hides Cancel.
     const err = new Error(eligibility.reason || "Reservation cannot be cancelled");
-    err.statusCode = 400;
+    err.statusCode = 409;
     throw err;
   }
 
-  // ---- Refund if paid ----
-  if (reservation.paymentDetails?.paymentStatus === "paid" && reservation.paymentDetails?.transactionId) {
-    try {
-      // Paid reservations are not marked refunded here. Live Monri refunds
-      // go through POST /payments/monri/refund (MONRI_LIVE_REFUND_ENABLED).
-      reservation.reservationChanges.push({
-        changedBy: userId,
-        action: "refundRequested",
-      });
-    } catch (err) {
-      console.error("Refund failed:", err);
-      throw new Error("Refund failed, cancellation aborted");
-    }
+  // A paid prepayment whose refund would be refused (voucher partly spent…) is not cancelled.
+  const refunds = require("../../commonModules/paymentsIntegrations/refunds/reservationCancel");
+  const money = await refunds.guestCancelPreview({ reservation, userId });
+  if (money.refused) {
+    const err = new Error(money.refused.code);
+    err.statusCode = 409;
+    throw err;
+  }
+  if (money.paid && !money.refundEnabled) {
+    // Refunds for guest cancellations are not switched on: keep the old record of the request.
+    reservation.reservationChanges.push({ changedBy: userId, action: "refundRequested" });
   }
 
-  // ---- Cancel reservation ----
-  reservation.reservationChanges.push({
-    changedBy: userId,
-    action: "cancelled",
-  });
-
+  reservation.reservationChanges.push({ changedBy: userId, action: "cancelled" });
   reservation.status = "cancelled";
 
   // Legacy free bookings may store paymentStatus "unpaid" (not in schema enum).
@@ -367,7 +406,11 @@ const cancelReservation = async (id, userId) => {
 
   await reservation.save();
 
-  return reservation;
+  // The cancellation stands if the refund fails; the guest sees "Refund processing".
+  const refund = money.paid && money.refundEnabled ? await refunds.afterGuestCancel({ reservation, userId }) : null;
+  const out = typeof reservation.toObject === "function" ? reservation.toObject() : reservation;
+  out.refund = refund;
+  return out;
 };
 
 const requestRefund = async (id, userId) => {
@@ -433,6 +476,7 @@ module.exports = {
   transferReservation,
   acceptReservationChange,
   cancelReservation,
+  getCancelPreview,
   requestRefund,
   getReservationSlotsService,
   getTodayReservationVoucherService,

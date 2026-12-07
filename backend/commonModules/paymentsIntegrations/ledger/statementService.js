@@ -6,6 +6,7 @@
 
 const crypto = require("crypto");
 const mongoose = require("mongoose");
+const { storedSplit } = require("./ledgerV17");
 
 const PaymentLedgerEntry = require("./PaymentLedgerEntry.model");
 const PayoutBatch = require("./PayoutBatch.model");
@@ -257,7 +258,15 @@ async function generateStatement({
     statementId: null,
     payoutStatus: { $in: ["PENDING", "HELD"] },
     module: { $in: ["TICKETING", "ORDERING"] },
+    // Off-app rows settle on their own track until the phase-6 statement.
+    paymentChannel: { $ne: "offapp" },
     capturedAt: { $gte: periodStartProbe, $lte: periodEnd },
+    // Refunds (Monri v1.9 §6.8): an original with a refund in flight or an
+    // unknown refund answer waits; a reverse row counts once it is completed.
+    refundPendingBaseCents: { $in: [0, null] },
+    refundInFlightId: null,
+    refundUnknown: { $ne: true },
+    $nor: [{ transactionType: /_refund$/, status: { $ne: "completed" } }],
   }).lean();
 
   const selectable = [];
@@ -332,7 +341,9 @@ async function generateStatement({
       continue;
     }
 
-    const split = splitLedgerEntry(entry, rates, ctx.breakdown || {});
+    // v17: the split stored at write time (same numbers as the transaction
+    // list); rows not backfilled yet fall back to the legacy read-time split.
+    const split = storedSplit(entry) || splitLedgerEntry(entry, rates, ctx.breakdown || {});
     splitRows.push({
       entryId: entry._id,
       companyOrganizerId: orgId,

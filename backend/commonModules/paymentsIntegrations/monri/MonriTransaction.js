@@ -58,6 +58,10 @@ const monriTransactionSchema = new mongoose.Schema(
 
     // refund info
     refundedAmount: { type: Number, default: 0 },
+    // What Monri really captured (minor units) when it differs from `amount`;
+    // the difference is refunded as duplicate_or_mismatch (refunds/mismatchedCapture.js).
+    capturedAmount: { type: Number, default: null },
+    mismatchHandledAt: { type: Date, default: null },
 
     rawCallback: mongoose.Schema.Types.Mixed,
     // Last time we asked Monri if this pending tx was captured.

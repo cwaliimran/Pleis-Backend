@@ -49,6 +49,23 @@ const CORS_BRAND_ORIGINS = [
   "https://pleis.vercel.app",
 ];
 
+/**
+ * Ledger rate defaults (Logging Schema v17 rate snapshots; Subscription v3.5 §1.1).
+ * Fractions: 0.015 = 1.5 %. Order of precedence when a payment is recorded:
+ *   1. Price Management (SubscriptionSettings.commissions.processingFee, …)
+ *   2. .env: PLEIS_PROCESSING_RATE, PLEIS_GATEWAY_RATE, PLEIS_RESERVATION_COMMISSION,
+ *      PLEIS_RESERVATION_FLOOR_CENTS, PLEIS_RESERVATION_CAP_CENTS
+ *   3. these constants
+ * The gateway rate can also be versioned in the psp_rate collection (PspRate model).
+ */
+const LEDGER_RATE_DEFAULTS = {
+  processingRate: 0.015, // processing fee, ordering + reservations, on the captured amount
+  gatewayRate: 0.01, // Monri retention, Pleis cost
+  reservationCommission: 0,
+  reservationFloorCents: 0,
+  reservationCapCents: null, // null = no cap
+};
+
 /** Default allowlist for createAdmin when ADMIN_SIGNUP_ALLOWED_IPS is unset. */
 const ADMIN_SIGNUP_ALLOWED_IPS = ["127.0.0.1", "::1"];
 
@@ -178,6 +195,7 @@ function computeTicketingServiceFeeEur(itemPriceEur) {
 }
 
 module.exports = {
+  LEDGER_RATE_DEFAULTS,
   // TAX_RATE_BOOKING, // ORIGINAL 6% — commented; use SERVICE_FEE_* + computeTicketingServiceFee*
   SERVICE_FEE_BASE_CENTS,
   SERVICE_FEE_BASE_CAP_CENTS,

@@ -30,12 +30,12 @@ const fail = (res, error) => {
 router.get("/", rl, async (req, res) => {
   try {
     const scope = await resolveTransactionScope(req);
-    const { rows, stats, meta } = await service.listTransactions(scope, req.query);
+    const { rows, stats, facets, meta } = await service.listTransactions(scope, req.query);
     return sendResponse({
       res,
       statusCode: 200,
       translationKey: "transactions_fetched_successfully",
-      data: { rows, stats, visibility: scope.isSuperAdmin ? "superadmin" : "organizer" },
+      data: { rows, stats, facets, visibility: scope.isSuperAdmin ? "superadmin" : "organizer" },
       meta,
     });
   } catch (error) {
