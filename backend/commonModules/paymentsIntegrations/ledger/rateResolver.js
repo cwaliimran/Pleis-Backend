@@ -76,9 +76,21 @@ async function loadGatewayRate(at = new Date(), provider = "monri") {
  * @returns {Promise<{commission:number, processing:number, gateway:number,
  *           floorCents:number|null, capCents:number|null, source:string, pspRateId:any}>}
  */
-async function resolveRates({ module, at = new Date(), provider = "monri", platform, gateway } = {}) {
+/** The Company's own rates (CompanySubscription comm / allow), percent values; null when none. */
+async function loadCompanyOverrides(companyId) {
+  if (!companyId) return null;
+  try {
+    const CompanySubscription = require("../../subscriptions/company/CompanySubscription.model");
+    return await CompanySubscription.findOne({ companyId }).select("comm").lean();
+  } catch {
+    return null; // isolated scripts without a connection
+  }
+}
+
+async function resolveRates({ module, at = new Date(), provider = "monri", platform, gateway, companyId } = {}) {
   const env = envDefaults();
   const settings = platform !== undefined ? platform : await loadPlatformSettings();
+  const company = await loadCompanyOverrides(companyId);
   const gw = gateway || (await loadGatewayRate(at, provider));
   const pick = (key, fallback) =>
     settings && settings[key] !== undefined && settings[key] !== null ? settings[key] : fallback;
@@ -98,13 +110,20 @@ async function resolveRates({ module, at = new Date(), provider = "monri", platf
     ? euroToCents(settings?.reservationCommissionCap) ?? env.reservationCapCents ?? null
     : null;
 
+  // 1. The Company's own override (Subscription spec v3.5 §2): percent → fraction, 0 = not charged.
+  const COMPANY_KEY = { ORDERING: "ordering", TICKETING: "ticketing", RESERVATION: "reservations" };
+  const own = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+  const companyCommission = own(company?.comm?.[COMPANY_KEY[module]]) ? Number(company.comm[COMPANY_KEY[module]]) / 100 : null;
+  const companyProcessing =
+    (module === "ORDERING" || module === "RESERVATION") && own(company?.comm?.proc) ? Number(company.comm.proc) / 100 : null;
+
   return {
-    commission,
-    processing,
+    commission: companyCommission != null ? companyCommission : commission,
+    processing: companyProcessing != null ? companyProcessing : processing,
     gateway: normalizeRate(gw.rate),
     floorCents,
     capCents,
-    source: settings ? "price_management" : "platform_default",
+    source: companyCommission != null || companyProcessing != null ? "company_override" : settings ? "price_management" : "platform_default",
     pspRateId: gw.id || null,
   };
 }

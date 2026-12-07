@@ -62,13 +62,14 @@ const MODULE_DIALOG_REASONS = {
   TICKETING: ["duplicate_or_mismatch"],
   RESERVATION: ["reservation_cancelled_by_organizer", "duplicate_or_mismatch"],
   ORDERING: REASON_CODES.filter((code) => REASONS[code].dialog),
-  SUBSCRIPTION: ["duplicate_or_mismatch"],
+  // Subscription refund: superadmin only, whole amount, no cause (Monri v1.9 §6.2; plan 03 §2.6).
+  SUBSCRIPTION: ["customer_request", "goodwill", "duplicate_or_mismatch", "other"],
 };
 const DEFAULT_REASON = {
   TICKETING: "duplicate_or_mismatch",
   RESERVATION: "reservation_cancelled_by_organizer",
   ORDERING: "customer_request",
-  SUBSCRIPTION: "duplicate_or_mismatch",
+  SUBSCRIPTION: "customer_request",
 };
 
 const isDialogReason = (code, module) =>

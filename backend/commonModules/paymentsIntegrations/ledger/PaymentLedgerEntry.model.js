@@ -205,6 +205,11 @@ const paymentLedgerEntrySchema = new mongoose.Schema(
     exclusionReason: { type: String, default: null },
 
     invoiceIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "BillkoInvoice" }],
+    /**
+     * subscription_payment: what it paid for (Subscription transactions list):
+     * { type: first_payment | renewal | upgrade, description, periodStart, periodEnd, contract, modules }.
+     */
+    subscription: { type: mongoose.Schema.Types.Mixed, default: undefined },
     notes: { type: String, default: "" },
   },
   { timestamps: true },

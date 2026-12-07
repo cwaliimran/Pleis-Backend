@@ -61,8 +61,10 @@ function applyRemoteFields(remote) {
 }
 
 async function fulfillIfSupported(tx, remote, status) {
-  // Subscription / transfer have a different finalizer; only persist Monri status.
-  if (tx.orderType === "subscription" || tx.orderType === "tickettransfer") {
+  // Ticket transfer has a different finalizer; only persist Monri status. A subscription
+  // payment runs its finalizer (company subscription, ledger row, invoice) through
+  // fulfillMonriRedirectPayment like a browser return would.
+  if (tx.orderType === "tickettransfer") {
     return { handled: true, reason: "status_only" };
   }
   return fulfillMonriRedirectPayment({

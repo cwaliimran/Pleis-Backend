@@ -67,8 +67,24 @@ const subscriptionSettingsSchema = new mongoose.Schema(
 
     multiOrgPricing: multiOrgPricingSchema,      // fixed multi-org pricing object
 
-    yearlyDiscount: yearlyDiscountSchema,        // simple single value object
+    yearlyDiscount: yearlyDiscountSchema,        // term discount, Annual and Two-year alike (spec v3.5 §1)
     commissions: commissionSchema,                // commission object
+
+    // Subscription spec v3.5 §1, §1.1, §4 (Price Management order: billing setup fee,
+    // module pricing with the ticketing service fee, commission rates with the
+    // processing fee, floor & cap and free allowance, discounts).
+    billingSetupFee: { type: Number, default: undefined }, // EUR, one-time per Company
+    ticketingServiceFee: {
+      _id: false,
+      rate: { type: Number, default: undefined }, // %
+      fix: { type: Number, default: undefined }, // EUR
+      vat: { type: Number, default: undefined }, // %
+    },
+    freeAllowance: {
+      _id: false,
+      reservations: { type: Number, default: undefined }, // per Company and calendar month
+      orders: { type: Number, default: undefined },
+    },
   },
   {
     timestamps: true,

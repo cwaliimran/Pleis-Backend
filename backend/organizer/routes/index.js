@@ -16,7 +16,6 @@ router.use("/users", require("../../admin/usersManagement/usersRoutes"));
 router.use("/updates", require("../updates/updatesRoutes"));
 router.use("/marketing", require("../marketing/marketingRoutes"));
 router.use("/giveaways", require("../giveaways/giveawayRoutes"));
-router.use("/subscriptions", require("../subscriptions/subscriptionsRoutes"));
 router.use("/reviews", require("../reviews/reviewsRoutes"));
 router.use("/menu-management/items", require("../../admin/menuManagement/menuItems/menuItemsRoutes"));
 router.use("/menu/categories", require("../../admin/menuManagement/menuItemCategories/menuItemCategoriesRoutes"));
@@ -38,6 +37,7 @@ router.use("/transactions", require("../../admin/transactions/routes/unifiedTran
 router.use("/transaction-ledger", require("../../commonModules/paymentsIntegrations/ledger/transactionList/transactionListRoutes"));
 router.use("/module-history", require("../../commonModules/paymentsIntegrations/ledger/moduleHistory/moduleHistoryRoutes"));
 router.use("/refunds", require("../../commonModules/paymentsIntegrations/refunds/refundRoutes"));
+router.use("/company-subscription", require("../../commonModules/subscriptions/company/companySubscriptionRoutes").organizerRouter);
 router.use("/notifications", require("../../admin/notifications/notificationsRoutes"))
 router.use("/reservations-analytics", require("../../admin/reservation/reservationAnalytics/reservationAnalyticsRoutes"));
 router.use("/preset-menu", require("../../admin/presetMenu/index"));

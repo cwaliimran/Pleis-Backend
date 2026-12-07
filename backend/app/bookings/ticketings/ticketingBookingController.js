@@ -221,3 +221,20 @@ const updateTicketingBookingProtectionDetails = async (req, res) => {
 };
 
 module.exports = { createTicketingBooking, transferTicketingBooking, getTicketingBookings, getTicketingBookingById, updateTicketingBooking, deleteTicketingBooking, updateTicketingBookingProtectionDetails };
+
+/** POST /quote: the price of a ticket selection, service fee included, before booking. */
+const quoteTicketingBookingController = async (req, res) => {
+  try {
+    const { quoteTicketingBooking } = require("./ticketingBookingService");
+    const { ticketings } = req.body || {};
+    if (!Array.isArray(ticketings) || !ticketings.length) {
+      return sendResponse({ res, statusCode: 400, translationKey: "ticketings_required" });
+    }
+    const data = await quoteTicketingBooking(ticketings, req.user?.timezone);
+    return sendResponse({ res, statusCode: 200, translationKey: "success", data });
+  } catch (error) {
+    const readableError = getReadableErrorMessage(error);
+    return sendResponse({ res, statusCode: readableError.statusCode || 400, translationKey: readableError.message, error });
+  }
+};
+module.exports.quoteTicketingBookingController = quoteTicketingBookingController;

@@ -8,7 +8,6 @@ const { confirmMonriCapture } = require("./monriCaptureCheck");
 const { verifyTransaction, createTransactionMonriOrder } = require("./monriService");
 const { checkPaymentStatusNow } = require("./monriReconcileService");
 const { UserBillingInformation } = require("../../transactions/UserBillingInformation");
-const { SubscriptionTypes } = require("../../../models/UserModel");
 const {
   assertOrganizerBillkoReady,
 } = require("../billko/billkoCredentials");
@@ -46,10 +45,6 @@ const {
   getMonriLocale,
   getMonriComponentsEnv,
 } = require("./monriEnv");
-
-const PAID_SUBSCRIPTION_TYPES = Object.values(SubscriptionTypes).filter(
-  (type) => type !== SubscriptionTypes.FREE
-);
 
 function getMonriCallbackPayload(req) {
   // GET redirect → query; merchant callback → JSON body; form POST → body
@@ -585,7 +580,8 @@ exports.handleSuccess = async (req, res) => {
       req,
       payload,
       tx,
-      successUrl: getMonriSuccessUrl(),
+      // A web payment returns to its own URL (handleWebReturn); Monri's digest covers that URL.
+      successUrl: req.monriSuccessUrlOverride || getMonriSuccessUrl(),
     });
 
     if (decision.action === "reject") {
@@ -1145,202 +1141,6 @@ exports.createWebPaySession = async (req, res) => {
 };
 
 /**
- * Subscription web-pay session.
- * Frontend generates orderNumber and posts amount + subscriptionTypes.
- * Billing is optional — Monri form collects it on submission.
- */
-exports.createSubscriptionWebPaySession = async (req, res) => {
-  try {
-    const currency = getMonriCurrency();
-    const {
-      amount,
-      orderNumber,
-      subscriptionTypes,
-      paymentMethod,
-    } = { ...req.query, ...req.body };
-
-    if (!orderNumber) {
-      return sendResponse({
-        res,
-        statusCode: 400,
-        translationKey: "order_number_required",
-      });
-    }
-
-    const amountNumber = Number(amount);
-    if (!Number.isFinite(amountNumber) || amountNumber <= 0) {
-      return sendResponse({
-        res,
-        statusCode: 400,
-        translationKey: "amount_must_be_positive_minor_units",
-      });
-    }
-
-    let parsedSubscriptionTypes = subscriptionTypes;
-    if (typeof subscriptionTypes === "string") {
-      try {
-        parsedSubscriptionTypes = JSON.parse(subscriptionTypes);
-      } catch {
-        parsedSubscriptionTypes = subscriptionTypes.split(",").map((t) => t.trim());
-      }
-    }
-
-    if (!Array.isArray(parsedSubscriptionTypes) || parsedSubscriptionTypes.length === 0) {
-      return sendResponse({
-        res,
-        statusCode: 400,
-        translationKey: "subscriptionTypes_must_be_non_empty_array",
-      });
-    }
-
-    const uniqueTypes = [...new Set(parsedSubscriptionTypes)];
-    const invalidTypes = uniqueTypes.filter(
-      (type) => !PAID_SUBSCRIPTION_TYPES.includes(type)
-    );
-    if (invalidTypes.length > 0) {
-      return sendResponse({
-        res,
-        statusCode: 400,
-        translationKey: "invalid_subscription_types",
-        values: { types: invalidTypes.join(", ") },
-        data: { allowed: PAID_SUBSCRIPTION_TYPES },
-      });
-    }
-
-    const userId = req.user._id;
-    const amountStr = String(amountNumber);
-    const dbPaymentMethod = normalizeDbPaymentMethod(paymentMethod);
-
-    // Billing optional — use if present, otherwise empty (Monri form fills it)
-    const billing = await UserBillingInformation.findOne({
-      user: userId,
-      status: "active",
-    });
-    const billingAddress = billing?.billingAddress || {};
-    const fullName = `${billing?.firstName || ""} ${billing?.lastName || ""}`.trim();
-    const country = billingAddress.country === "USA" ? "US" : (billingAddress.country || getMonriCountry());
-
-    const digest = generateDigest({
-      orderNumber,
-      amount: amountStr,
-      currency,
-    });
-
-    await monriRepository.createTransaction({
-      orderNumber,
-      amount: amountNumber,
-      currency,
-      orderType: "subscription",
-      userId,
-      subscriptionTypes: uniqueTypes,
-      status: "pending",
-      paymentMethod: dbPaymentMethod,
-    });
-
-    const customerFields = {
-      ch_full_name: fullName,
-      ch_address: billingAddress.address || "",
-      ch_city: billingAddress.city || "",
-      ch_zip: billingAddress.postalCode || "",
-      ch_country: country,
-      ch_email: billing?.email || "",
-      ch_phone: billing?.phone || "",
-    };
-
-    // Card — same as /web-pay-session: only payment_url goes to the app
-    if (!paymentMethod || paymentMethod === "card") {
-      const session = {
-        authenticity_token: getMonriAuthToken(),
-        transaction_type: "purchase",
-        order_number: orderNumber,
-        order_info: `Subscription: ${uniqueTypes.join(", ")}`,
-        amount: amountStr,
-        currency,
-        language: getMonriLanguage(),
-        digest,
-        success_url_override: getMonriSuccessUrl(),
-        cancel_url_override: getMonriCancelUrl(),
-        supported_payment_methods: "card",
-        ...customerFields,
-        form_action: `${getMonriBaseUrl()}/v2/form`,
-      };
-      const payment_url = await createMonriCardPaymentUrl(session);
-      return res.json({ payment_url });
-    }
-
-    // Apple Pay / Google Pay — same shape as /web-pay-session
-    const payload = {
-      amount: amountNumber,
-      currency,
-      order_number: orderNumber,
-      transaction_type: "purchase",
-      order_info: `Subscription: ${uniqueTypes.join(", ")}`,
-      scenario: "charge",
-    };
-
-    const monriPayment = await createMonriWalletPayment(payload);
-
-    const environment = getMonriComponentsEnv();
-    const response = {
-      authenticity_token: getMonriAuthToken(),
-      clientSecret: monriPayment.client_secret,
-      trx_token: monriPayment.id,
-      order_number: orderNumber,
-      amount: amountStr,
-      currency,
-      digest,
-      // Same as /web-pay-session: return to our success/cancel URL, not the
-      // merchant-dashboard default, so the app's WebView can close.
-      success_url_override: getMonriSuccessUrl(),
-      cancel_url_override: getMonriCancelUrl(),
-      ...customerFields,
-    };
-
-    if (paymentMethod === "apple-pay") {
-      response.locale = getMonriLocale();
-      response.environment = environment;
-      response.supported_payment_methods = "apple-pay";
-    }
-
-    if (paymentMethod === "google-pay") {
-      response.countryCode = country || getMonriCountry();
-      response.environment = environment;
-      response.supported_payment_methods = "google-pay";
-    }
-
-    return res.json(response);
-  } catch (err) {
-    console.error("❌ createSubscriptionWebPaySession failed:", err);
-
-    if (err.code === "ORDER_ALREADY_FINALIZED" || err.statusCode === 409) {
-      return sendResponse({
-        res,
-        statusCode: 409,
-        translationKey: err.message,
-        translateMessage: false,
-        error: err,
-      });
-    }
-
-    // Duplicate key from unique orderNumber race
-    if (err.code === 11000) {
-      return sendResponse({
-        res,
-        statusCode: 409,
-        translationKey: "order_number_already_exists",
-      });
-    }
-
-    return sendResponse({
-      res,
-      statusCode: 500,
-      translationKey: "subscription_payment_init_failed",
-      error: err,
-    });
-  }
-};
-
-/**
  * Manual refund (Monri v1.4 §6.2–6.3): superadmin only, always the full
  * captured amount (no partial refunds). Menu orders go through the order
  * refund service (voucher part, storno, payout guard, idempotent).
@@ -1463,4 +1263,87 @@ exports.refundPayment = async (req, res) => {
   }
 };
 
+// Shared with the company subscription payment (subscriptions/company/subscriptionPayments.js).
+exports.generateDigest = generateDigest;
+exports.createMonriCardPaymentUrl = createMonriCardPaymentUrl;
 
+/* ------------------------------------------------------------------ web return */
+
+/** Runs a JSON handler and returns { status, body } instead of answering. */
+function captureJson(handler, req) {
+  return new Promise((resolve, reject) => {
+    const fake = {
+      statusCode: 200,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body) {
+        resolve({ status: this.statusCode, body });
+        return this;
+      },
+      send(body) {
+        resolve({ status: this.statusCode, body });
+        return this;
+      },
+      set() {
+        return this;
+      },
+      setHeader() {},
+    };
+    Promise.resolve(handler(req, fake)).catch(reject);
+  });
+}
+
+function adminPanelResultUrl(params) {
+  const base = String(process.env.ADMIN_PANEL_URL || "").replace(/\/$/, "");
+  const query = new URLSearchParams(params).toString();
+  return base ? `${base}/organizer/subscription/payment-result?${query}` : null;
+}
+
+function sendWebResult(res, params) {
+  const url = adminPanelResultUrl(params);
+  if (url) return res.redirect(302, url);
+  // No admin panel URL configured: a plain page instead of the redirect.
+  const text = { approved: "Payment approved.", declined: "Payment declined.", cancelled: "Payment cancelled.", pending: "Payment is being confirmed." }[params.result] || "Payment processed.";
+  return res.status(200).type("html").send(`<!doctype html><meta charset="utf-8"><title>Pleis</title><p style="font-family:Arial,sans-serif">${text} You can close this page.</p>`);
+}
+
+/**
+ * Monri browser redirect after a web payment (admin panel): the same checks as /success
+ * (digest, Monri capture, fulfilment), then the browser goes to the admin panel result page.
+ */
+exports.handleWebReturn = async (req, res) => {
+  const { getMonriWebReturnUrl } = require("./monriEnv");
+  const orderNumber = String((req.query && req.query.order_number) || (req.body && req.body.order_number) || "");
+  try {
+    req.monriSuccessUrlOverride = getMonriWebReturnUrl();
+    const { status, body } = await captureJson(exports.handleSuccess, req);
+    const message = body && body.message;
+    const result =
+      body && body.orderFulfilled
+        ? "approved"
+        : message === "Payment failed"
+          ? "declined"
+          : status >= 400
+            ? "error"
+            : "pending";
+    return sendWebResult(res, { order: orderNumber, result });
+  } catch (err) {
+    console.error("Monri web return error:", err);
+    return sendWebResult(res, { order: orderNumber, result: "error" });
+  }
+};
+
+/** Monri browser redirect when the organizer leaves the payment form. */
+exports.handleWebCancel = async (req, res) => {
+  const orderNumber = String((req.query && req.query.order_number) || (req.body && req.body.order_number) || "");
+  try {
+    const { body } = await captureJson(exports.handleCancel, req);
+    const result = body && body.message === "Payment already finalized" ? "approved" : body && body.message === "Payment pending" ? "pending" : "cancelled";
+    return sendWebResult(res, { order: orderNumber, result });
+  } catch (err) {
+    console.error("Monri web cancel error:", err);
+    return sendWebResult(res, { order: orderNumber, result: "error" });
+  }
+};

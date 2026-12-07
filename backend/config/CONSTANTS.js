@@ -189,6 +189,19 @@ function computeTicketingServiceFeeCents(itemPriceCents) {
   return base + percent;
 }
 
+/**
+ * Ticketing service fee per ticket (Subscription spec v3.5 §1.1; Payout v16 §4, which
+ * withdraws the "base up to 30 EUR + 8 %" wording): ( rate × ticket price + fixed ) × (1 + VAT),
+ * shown to the buyer gross. svc = { rate (%), fix (EUR), vat (%) } — the Company's own values,
+ * else Price Management. Integer cents, half up.
+ */
+function computeServiceFeeCents(itemPriceCents, svc = {}) {
+  const price = Math.max(0, Math.round(Number(itemPriceCents) || 0));
+  if (price <= 0) return 0;
+  const netCents = Math.round((Number(svc.rate || 0) / 100) * price + Number(svc.fix || 0) * 100 + 1e-9);
+  return Math.round(netCents * (1 + Number(svc.vat || 0) / 100) + 1e-9);
+}
+
 function computeTicketingServiceFeeEur(itemPriceEur) {
   const cents = Math.round(Number(itemPriceEur || 0) * 100);
   return computeTicketingServiceFeeCents(cents) / 100;
@@ -202,6 +215,7 @@ module.exports = {
   SERVICE_FEE_RATE,
   computeTicketingServiceFeeCents,
   computeTicketingServiceFeeEur,
+  computeServiceFeeCents,
   TAX_RATE_RESERVATION,
   BYPASS_RESERVATION_PAYMENT,
 

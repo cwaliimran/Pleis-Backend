@@ -40,7 +40,8 @@ function blockedReason({ original, actor, refundable, reservation }) {
     if (Number(reservation.voucher.usedAmount || 0) > 0) return "voucher_already_used";
     if (!["pending", "applied"].includes(reservation.voucher.status)) return "voucher_not_active";
   }
-  if (original.payoutStatus === "EXCLUDED") return "excluded_from_payout";
+  // Subscription payments never enter a payout (always EXCLUDED); that does not block their refund.
+  if (original.payoutStatus === "EXCLUDED" && original.module !== "SUBSCRIPTION") return "excluded_from_payout";
   if (original.statementId && original.payoutStatus !== "PAID") return "refund_blocked_by_statement";
   if (["organizer", "manager"].includes(actor.role) && !(actor.organizations || []).includes(String(original.organization))) {
     return "not_your_organization";

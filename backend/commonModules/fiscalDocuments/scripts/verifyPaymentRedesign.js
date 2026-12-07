@@ -1308,10 +1308,17 @@ function stepServiceFeeFormula() {
   const bookingSrc = readSrc(
     "backend/app/bookings/ticketings/ticketingBookingService.js",
   );
+  // Payout v16 §4 withdrew "base up to 30 EUR + 8 %": the fee is ( rate × price + fixed ) × (1 + VAT),
+  // per Company (Subscription spec v3.5 §1.1). The old helper stays for reference only.
+  const { computeServiceFeeCents } = require("../../../config/CONSTANTS");
   assert(
-    bookingSrc.includes("computeTicketingServiceFeeCents") &&
-      bookingSrc.includes("TAX_RATE_BOOKING"),
-    "ticketing booking uses DOC fee with 6% restore comment",
+    computeServiceFeeCents(2000, { rate: 3, fix: 0.7, vat: 25 }) === 163,
+    "service fee (3 % + 0.70) + 25 % VAT on 20.00 → 1.63 (Payout v16 worked example)",
+  );
+  assert(computeServiceFeeCents(0, { rate: 3, fix: 0.7, vat: 25 }) === 0, "zero price → zero fee");
+  assert(
+    bookingSrc.includes("computeServiceFeeCents") && bookingSrc.includes("serviceFeeFor"),
+    "ticketing booking prices the service fee with the Company's rates",
   );
 }
 

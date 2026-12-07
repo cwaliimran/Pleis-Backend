@@ -36,9 +36,6 @@ const {
   PromoCodeExpireCron,
 } = require("./promoCodeValidity/PromoCodeExpire.cron");
 const {
-  runSubscriptionReminderCron,
-} = require("./subScription/subScription.cron");
-const {
   giveAwaysExpireCron,
   giveAwaysExpireAndWinnerCron,
 } = require("./giveAways/giveAwaysExpireAndWinnerCron.cron");
@@ -240,6 +237,28 @@ const startCrons = () => {
   });
 
   /* ======================================================
+     Company subscriptions (Subscription spec v3.5 §8): due periods, grace,
+     reminders on days 1, 5 and 9, end of grace. Daily 06:05 Europe/Zagreb.
+     ====================================================== */
+  cron.schedule(
+    "5 6 * * *",
+    async () => {
+      const lockKey = "cron:subscription-billing";
+      const lock = await acquireLock(lockKey, 600);
+      if (!lock) return;
+      try {
+        const { runSubscriptionBilling } = require("../../commonModules/subscriptions/company/subscriptionBillingJob");
+        await runSubscriptionBilling();
+      } catch (err) {
+        console.error("[subscription-billing] run failed:", err.message);
+      } finally {
+        await releaseLock(lockKey, lock);
+      }
+    },
+    { timezone: "Europe/Zagreb" },
+  );
+
+  /* ======================================================
      ⏳ CRON 5: Global Challenge expiring soon reminders (every hour)
      ====================================================== */
   cron.schedule("0 * * * *", async () => {
@@ -299,20 +318,9 @@ const startCrons = () => {
   //   ====================================================== */
   // cron.schedule("*/3 * * * * *", async () => {
     //5 seconds for testing
-    cron.schedule("0 * * * *", async () => { // run every 1 hour for production
-    const lockKey = "cron:subscription-reminder";
-    const lock = await acquireLock(lockKey, 50);
-
-    if (!lock) return;
-      
-    try {
-      await runSubscriptionReminderCron();
-    } catch (err) {
-      console.error("Subscription reminder cron error:", err);
-    } finally {
-      await releaseLock(lockKey, lock);
-    }
-  });
+  // Retired: the old activeSubscription swap and reminders. Company subscriptions
+  // (Subscription spec v3.5) are renewed, put in grace and ended by the daily
+  // subscription-billing cron (commonModules/subscriptions/company/subscriptionBillingJob.js).
 
   ///* ======================================================
   //   🕛 CRON 8: Giveaways expiry (every minute)
