@@ -976,5 +976,9 @@
   "legal_documents_fetched": "Legal documents fetched successfully",
   "legal_status_fetched": "Legal status fetched successfully",
   "legal_document_version_outdated": "This document has been updated. Please review the latest version and accept it again.",
-  "loyalty_consent_required": "Please accept data sharing with this organizer to join the club."
+  "loyalty_consent_required": "Please accept data sharing with this organizer to join the club.",
+  "sales_terms_acceptance_required": "Please accept the Sales Terms to continue.",
+  "age_confirmation_required": "Please confirm you are at least 16 years old to continue.",
+  "withdrawal_waiver_required": "Please confirm the right of withdrawal notice for each ticket to continue.",
+  "module_not_in_plan": "This organizer's plan does not include this module."
 }

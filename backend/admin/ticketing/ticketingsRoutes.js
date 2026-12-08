@@ -11,6 +11,7 @@ const { testPayTicketingOrder } = require("./testPayTicketingOrder");
 
 const auth = require("../../middlewares/authMiddleware");
 const roleMiddleware = require("../../middlewares/roleMiddleware");
+const { requireModule } = require("../../commonModules/subscriptions/company/moduleAccess");
 
 const router = express.Router();
 
@@ -26,7 +27,7 @@ router.post(
  * @route POST /ticketings
  * @desc Create a new ticketing (Admin, Organizer, Manager only)
  */
-router.post("/", roleMiddleware(["admin", "organizer", "manager"]), createTicketing);
+router.post("/", roleMiddleware(["admin", "organizer", "manager"]), requireModule("ticketing"), createTicketing); // #18: new ticket types need Ticketing in the plan
 
 
 //getTicketingDetails

@@ -9,6 +9,9 @@ const { createTicketingBookingService,
 
 const { NotificationTypes } = require("@NotificationsModel");
 const { validateTicketingPayload } = require("./validators/ticketingValidation");
+const { assertCheckoutConsent, logCheckoutConsent, ticketIdsOf } = require("../../../commonModules/legal/checkoutConsent");
+const { assertModule } = require("../../../commonModules/subscriptions/company/moduleAccess");
+const TicketingsModel = require("@TicketingsModel");
 const { checkoutWithTicketsAndReservation } = require("./services/checkoutOrchestratorService");
 const { validateReservationPayload } = require("../../reservations/validators/reservationValidation");
 const { default: mongoose } = require("mongoose");
@@ -26,6 +29,20 @@ const createTicketingBooking = async (req, res) => {
     const { ticketings, paymentDetails, reservation, userBillingInformation = null, promoCode } = req.body;
 
     if (!validateTicketingPayload(req, res)) return;
+
+    // #104 checkout legal block: Sales Terms, 16+ and one withdrawal waiver per ticket.
+    const ticketIds = ticketIdsOf(ticketings);
+    let consent;
+    try {
+      // #18 module gating: no new ticket (or reservation) sales without the module in the plan.
+      const companies = await TicketingsModel.find({ _id: { $in: ticketIds.filter((id) => mongoose.isValidObjectId(id)) } }).distinct("companyOrganizer");
+      await assertModule(companies, "ticketing");
+      if (reservation) await assertModule(companies, "reservations");
+      consent = await assertCheckoutConsent({ confirmations: req.body.confirmations, ticketIds });
+    } catch (error) {
+      await session.abortTransaction();
+      return sendResponse({ res, statusCode: error.statusCode || 400, translationKey: error.message, data: error.data || null });
+    }
 
     let result;
 
@@ -65,6 +82,21 @@ const createTicketingBooking = async (req, res) => {
         session
       );
     }
+
+    await logCheckoutConsent({
+      user: req.user,
+      req,
+      consent,
+      ticketIds,
+      context: {
+        module: reservation ? "ticketing_reservation" : "ticketing",
+        orderId: String(result?.orderId || result?.order?._id || ""),
+        ...(result?.reservationId || result?.reservation?._id
+          ? { reservationId: String(result.reservationId || result.reservation._id) }
+          : {}),
+      },
+      session,
+    });
 
     await session.commitTransaction();
 
