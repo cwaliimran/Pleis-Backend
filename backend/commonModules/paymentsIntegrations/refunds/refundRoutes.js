@@ -133,12 +133,15 @@ router.post("/", rl, async (req, res) => {
     const { actor } = await actorOf(req);
     const idempotencyKey = String(req.body?.idempotencyKey || req.get("Idempotency-Key") || "").slice(0, 200);
     const attempt = await startRefund({ ...inputOf(req.body), actor, idempotencyKey, source: "dialog" });
-    const statusCode = attempt.status === "approved" ? 201 : attempt.status === "declined" ? 409 : 202;
+    // not_sent: Monri never got it, nothing was refunded; the dialog lets the user try again.
+    const statusCode =
+      attempt.status === "approved" ? 201 : attempt.status === "declined" ? 409 : attempt.status === "not_sent" ? 502 : 202;
+    const code = attempt.status === "declined" ? "refund_declined" : attempt.status === "not_sent" ? "refund_not_sent" : null;
     return sendResponse({
       res,
       statusCode,
       translationKey: `refund_${attempt.status}`,
-      data: { attempt, code: attempt.status === "declined" ? "refund_declined" : null },
+      data: { attempt, code },
     });
   } catch (error) {
     return fail(res, error);

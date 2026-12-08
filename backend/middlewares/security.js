@@ -50,6 +50,8 @@ const securityMiddleware = (app, options = {}) => {
       "Accept",
       "Origin",
       "X-Requested-With",
+      // Refund / chargeback requests send their idempotency key as a header.
+      "Idempotency-Key",
     ],
     exposedHeaders: [
       "RateLimit-Limit",

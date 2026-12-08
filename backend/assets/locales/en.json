@@ -908,6 +908,8 @@
   "subscription_payment_init_failed": "Subscription payment init failed",
   "live_refund_disabled": "live_refund_disabled",
   "refund_failed": "Refund failed",
+  "refund_not_sent": "Monri could not be reached. Nothing was refunded. Try again.",
+  "refund_unknown": "Monri did not answer. The refund is being checked with Monri.",
   "card_not_found": "Card not found",
   "billing_information_not_found": "Billing information not found",
   "payment_failed": "Payment failed",

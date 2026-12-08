@@ -284,6 +284,8 @@ paymentLedgerEntrySchema.index(
   { unique: true, partialFilterExpression: { entryKey: { $type: "string" } } },
 );
 paymentLedgerEntrySchema.index({ transactionType: 1, capturedAt: -1 });
+// Guest Wallet > Transaction history (#63): the guest's own rows, newest first.
+paymentLedgerEntrySchema.index({ user: 1, createdAt: -1 });
 paymentLedgerEntrySchema.index({
   payoutStatus: 1,
   statementId: 1,

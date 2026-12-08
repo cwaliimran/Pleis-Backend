@@ -52,6 +52,14 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR", know
   // TCP handshake timeout / unreachable), so nothing was refunded and a retry
   // is safe. 524 (origin timed out after connecting) and no reply are unknown.
   const NOT_DELIVERED = new Set([521, 522, 523]);
+  // Network errors raised before any byte reached Monri (name lookup, refused /
+  // unreachable connection, TLS handshake): nothing was refunded, a retry is safe.
+  // Timeouts and resets after connecting stay unknown.
+  const NOT_SENT_ERRORS = new Set([
+    "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ERR_INVALID_URL",
+    "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "ERR_TLS_CERT_ALTNAME_INVALID",
+  ]);
   let response;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -66,6 +74,12 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR", know
         },
       );
     } catch (err) {
+      if (NOT_SENT_ERRORS.has(err.code)) {
+        const notSent = new Error(`monri_refund_not_sent: ${err.message}`);
+        notSent.code = "MONRI_REFUND_NOT_DELIVERED";
+        notSent.notSent = true;
+        throw notSent;
+      }
       const unknown = new Error(`monri_refund_no_answer: ${err.message}`);
       unknown.code = "MONRI_REFUND_UNKNOWN";
       throw unknown;

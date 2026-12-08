@@ -70,5 +70,7 @@
   "sales_terms_acceptance_required": "Acepta las Condiciones de venta para continuar.",
   "age_confirmation_required": "Confirma que tienes al menos 16 años para continuar.",
   "withdrawal_waiver_required": "Confirma el aviso sobre el derecho de desistimiento de cada entrada para continuar.",
+  "refund_not_sent": "No se pudo contactar con Monri. No se reembolsó nada. Inténtelo de nuevo.",
+  "refund_unknown": "Monri no respondió. El reembolso se está comprobando con Monri.",
   "module_not_in_plan": "El plan de este organizador no incluye este módulo."
 }

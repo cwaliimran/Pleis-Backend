@@ -8,6 +8,9 @@
   PLEIS · REFUND DECISION EMAIL (Odluka o povratu sredstava), Monri v1.9 §6.6.
   Source: tmp/v3/refundUpdate/protoype/refund_decision_email.html. Rendered by
   paymentsIntegrations/refunds/refundEmail.js; data-block rows are removed when their condition is false.
+  Amounts: REFUND_TOTAL and SERVICE_REFUND_AMOUNT are what goes back to the card (Monri);
+  the voucher part of a voucher order is its own row, returned to the voucher and not
+  added to the total. A refund with no card part shows the voucher amount as the total.
 -->
 <style>
   body,table,td,a { -webkit-text-size-adjust:100%; -ms-text-size-adjust:100%; }
@@ -120,14 +123,14 @@
                        letter-spacing:1px;color:#8A8F9E;font-weight:700;">{{LBL_BREAKDOWN}}</td>
           </tr>
           <tr><td style="padding:5px 0;font-size:13px;color:#14181F;">{{LBL_ORIGINAL}}</td><td align="right" style="padding:5px 0;font-size:13px;color:#14181F;font-weight:600;">{{CURRENCY}} {{ORIGINAL_AMOUNT}}</td></tr>
-          <tr><td style="padding:5px 0;font-size:13px;color:#14181F;">{{LBL_SERVICE_REFUND}}</td><td align="right" style="padding:5px 0;font-size:13px;color:#14181F;font-weight:600;">{{CURRENCY}} {{SERVICE_REFUND_AMOUNT}}</td></tr>
-          <tr data-block="withheld"><td style="padding:5px 0;font-size:13px;color:#14181F;">{{WITHHELD_LABEL}}</td><td align="right" style="padding:5px 0;font-size:13px;color:#14181F;font-weight:600;">{{CURRENCY}} {{WITHHELD_AMOUNT}}</td></tr>
           <tr data-block="voucher_return"><td style="padding:5px 0;font-size:13px;color:#14181F;">{{LBL_VOUCHER_RETURN}} {{VOUCHER_CODE}}</td><td align="right" style="padding:5px 0;font-size:13px;color:#14181F;font-weight:600;">{{CURRENCY}} {{VOUCHER_RETURN_AMOUNT}}</td></tr>
+          <tr data-block="service_refund"><td style="padding:5px 0;font-size:13px;color:#14181F;">{{LBL_SERVICE_REFUND}}</td><td align="right" style="padding:5px 0;font-size:13px;color:#14181F;font-weight:600;">{{CURRENCY}} {{SERVICE_REFUND_AMOUNT}}</td></tr>
+          <tr data-block="withheld"><td style="padding:5px 0;font-size:13px;color:#14181F;">{{WITHHELD_LABEL}}</td><td align="right" style="padding:5px 0;font-size:13px;color:#14181F;font-weight:600;">{{CURRENCY}} {{WITHHELD_AMOUNT}}</td></tr>
           <tr>
             <td style="padding:10px 0 4px;border-top:1px solid #E6E8EE;font-size:14px;color:#14181F;font-weight:800;">{{LBL_TOTAL}}</td>
             <td align="right" style="padding:10px 0 4px;border-top:1px solid #E6E8EE;font-size:14px;color:#14181F;font-weight:800;">{{CURRENCY}} {{REFUND_TOTAL}}</td>
           </tr>
-          <tr>
+          <tr data-block="bank_note">
             <td colspan="2" style="padding:6px 0 0;font-size:12px;line-height:1.5;color:#8A8F9E;">
               {{BANK_NOTE}}
             </td>

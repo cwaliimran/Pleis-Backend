@@ -393,6 +393,9 @@ async function sendToMonri(attemptId) {
     return applyDeclined(attemptId, result.response, result.reason || "monri_refund_declined");
   } catch (err) {
     if (err.code === "MONRI_REFUND_NOT_DELIVERED") {
+      // Started from the dialog: give the original back as it was so the refund can be
+      // started again. Automatic refunds (event cancel, …) keep retrying on their own.
+      if (claimed.source === "dialog") return releaseNotSent(attemptId, err.message);
       return RefundAttempt.findByIdAndUpdate(
         attemptId,
         { $set: { status: "retry", "monri.lastError": err.message, "monri.nextRetryAt": new Date(Date.now() + NOT_DELIVERED_RETRY_MS) } },
@@ -411,6 +414,32 @@ async function sendToMonri(attemptId) {
 }
 
 /* --------------------------------------------------------------- outcomes */
+
+/**
+ * Monri never received the refund: nothing was refunded. The attempt ends as not_sent,
+ * its reverse row as failed (no document), and the original's refund lock is released:
+ * the original keeps its status and the refund can be started again.
+ */
+const NEVER_SENT_ERROR = /^monri_refund_no_answer: .*\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH)\b/;
+
+async function releaseNotSent(attemptId, message) {
+  const attempt = await RefundAttempt.findOneAndUpdate(
+    { _id: attemptId, status: { $in: ["pending", "unknown"] } },
+    { $set: { status: "not_sent", "monri.lastError": message, "monri.nextRetryAt": null } },
+    { new: true },
+  ).lean();
+  if (!attempt) return RefundAttempt.findById(attemptId).lean();
+  await PaymentLedgerEntry.updateOne(
+    { _id: attempt.reverseEntryId },
+    { $set: { status: "failed", paymentStatus: "refund_not_sent", documentStatus: "NONE" } },
+  );
+  await PaymentLedgerEntry.updateOne(
+    { _id: attempt.originalEntryId, refundInFlightId: attempt._id },
+    { $inc: { refundPendingBaseCents: -attempt.amounts.baseCents }, $set: { refundInFlightId: null, refundUnknown: false } },
+  );
+  console.warn(`[refund] ${attemptId} not sent to Monri (${message}); original ${attempt.originalEntryId} released`);
+  return attempt;
+}
 
 async function applyApproved(attemptId, response) {
   const session = await mongoose.startSession();
@@ -543,6 +572,13 @@ async function resolveUnknownRefunds({ limit = 20 } = {}) {
   const summary = { approved: 0, declined: 0, open: 0 };
   for (const a of unknown) {
     try {
+      // Recorded as unknown before not-sent errors were told apart: the error proves
+      // the request never reached Monri, so the original is simply released.
+      if (NEVER_SENT_ERROR.test(a.monri?.lastError || "")) {
+        await releaseNotSent(a._id, a.monri.lastError);
+        summary.notSent = (summary.notSent || 0) + 1;
+        continue;
+      }
       const remote = await verifyTransaction(a.monriOrderNumber);
       const prior = await priorOf({ _id: a.originalEntryId });
       const isRefund = String(remote?.transaction_type || "").toLowerCase() === "refund";
@@ -618,5 +654,6 @@ module.exports = {
   applyDeclined,
   retryDueRefunds,
   resolveUnknownRefunds,
+  releaseNotSent,
   recordReservationCancelPenalty,
 };

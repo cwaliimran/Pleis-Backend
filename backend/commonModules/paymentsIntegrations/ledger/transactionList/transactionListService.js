@@ -955,6 +955,31 @@ const zagreb = (iso) =>
   iso ? new Date(iso).toLocaleString("sv-SE", { timeZone: "Europe/Zagreb" }).slice(0, 19) : "";
 const money = (v) => (v === null || v === undefined ? "" : Number(v).toFixed(2));
 
+// The period is shown as picked on the page: the browser sends its time zone (tz).
+const exportTimeZone = (tz) => {
+  try {
+    if (tz) {
+      new Intl.DateTimeFormat("en-GB", { timeZone: String(tz) });
+      return String(tz);
+    }
+  } catch (_) { /* unknown zone */ }
+  return "Europe/Zagreb";
+};
+const inZone = (d, tz) => (d ? new Date(d).toLocaleString("sv-SE", { timeZone: tz }).slice(0, 16) : "");
+const exportPeriod = (query = {}) => {
+  const tz = exportTimeZone(query.tz);
+  const from = parseDate(query.from || query.startDate);
+  const to = parseDate(query.to || query.endDate);
+  return { tz, from: from && inZone(from, tz), to: to && inZone(to, tz) };
+};
+
+/** e.g. pleis-transactions_2026-11-01_0000_to_2026-12-02_0000.csv (the selected period). */
+const exportFileName = (query = {}) => {
+  const { tz, from, to } = exportPeriod(query);
+  const part = (v) => v.replace(" ", "_").replace(":", "");
+  return `pleis-transactions_${from ? part(from) : "start"}_to_${part(to || inZone(new Date(), tz))}.csv`;
+};
+
 const FILTER_KEYS_IN_HEADER = [
   "dateBasis", "from", "to", "company", "organization", "module", "transactionType", "status",
   "refundRelationship", "paymentMethod", "voucherApplied", "settlementTrack", "settlementStatus",
@@ -1033,11 +1058,16 @@ async function exportTransactionsCsv(scope, query = {}) {
     ["Edited before payment", (r) => (r.edited ? "yes" : "no")],
   ];
 
-  const active = FILTER_KEYS_IN_HEADER.filter((k) => !isAny(query[k]) && toList(query[k]).length)
+  const active = FILTER_KEYS_IN_HEADER.filter((k) => !["dateBasis", "from", "to"].includes(k))
+    .filter((k) => !isAny(query[k]) && toList(query[k]).length)
     .map((k) => `${k}=${toList(query[k]).join("|")}`)
     .join("; ");
+  const period = exportPeriod(query);
   const lines = [
     csvCell(`Pleis transactions export · generated ${zagreb(new Date().toISOString())} Europe/Zagreb · ${scope.isSuperAdmin ? "superadmin" : "organizer"} view · ${rows.length} rows`),
+    csvCell(
+      `Period (${query.dateBasis || "captured_at"}): ${period.from || "start"} – ${period.to || "now"} (${period.tz})`,
+    ),
     csvCell(`Filters: ${active || "none"}`),
     columns.map(([h]) => csvCell(h)).join(","),
   ];
@@ -1055,4 +1085,5 @@ module.exports = {
   listTransactions,
   getTransaction,
   exportTransactionsCsv,
+  exportFileName,
 };

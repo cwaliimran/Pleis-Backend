@@ -9,12 +9,14 @@ const mongoose = require("mongoose");
  * status
  *   pending              written, Monri not asked yet (or being asked)
  *   waiting_live_switch  MONRI_LIVE_REFUND_ENABLED off: goes out when it is switched on
- *   retry                not delivered (Cloudflare 521–523): safe retry after 10 min
+ *   retry                not delivered (Cloudflare 521–523): safe retry after 10 min (automatic refunds)
+ *   not_sent             a dialog refund that never reached Monri: nothing refunded, the
+ *                        original is released and the refund can be started again
  *   unknown              no definite answer: blocks the original until resolved
  *   approved             money returned (or voucher-only); side effects run
  *   declined             Monri said no, or returned an earlier refund: nothing issued
  */
-const REFUND_ATTEMPT_STATUSES = ["pending", "waiting_live_switch", "retry", "unknown", "approved", "declined"];
+const REFUND_ATTEMPT_STATUSES = ["pending", "waiting_live_switch", "retry", "unknown", "approved", "declined", "not_sent"];
 
 const refundAttemptSchema = new mongoose.Schema(
   {

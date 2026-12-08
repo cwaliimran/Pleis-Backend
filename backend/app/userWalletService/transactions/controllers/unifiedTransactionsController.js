@@ -90,6 +90,20 @@ const getTransactions = async (req, res) => {
     }
 };
 
+/** Wallet > Transaction history (#63): payments, refunds and points of the signed-in guest. */
+const getWalletHistory = async (req, res) => {
+    const { page, limit } = parsePaginationParams(req);
+    const { kind = "all", keyword = "" } = req.query;
+    try {
+        const { listWalletHistory } = require("../services/walletHistoryService");
+        const { items, meta } = await listWalletHistory({ userId: req.user._id, page, limit, kind, keyword });
+        return sendResponse({ res, statusCode: 200, translationKey: "wallet_transactions_fetched", data: items, meta });
+    } catch (error) {
+        const err = getReadableErrorMessage(error);
+        return sendResponse({ res, statusCode: err.statusCode ?? 500, translationKey: err.message });
+    }
+};
+
 const getTransactionDetails = async (req, res) => {
     const { id } = req.params;
     if (!validateParams(req, res, { pathParams: ["id"], objectIdFields: ["id"] })) return;
@@ -136,6 +150,7 @@ const deleteTransaction = async (req, res) => {
 
 module.exports = {
     getTransactions,
+    getWalletHistory,
     getTransactionDetails,
     updateTransaction,
     deleteTransaction

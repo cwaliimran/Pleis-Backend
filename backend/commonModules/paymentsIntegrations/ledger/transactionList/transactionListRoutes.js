@@ -50,7 +50,7 @@ router.get("/export", rl, async (req, res) => {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename=pleis-transactions-${new Date().toISOString().slice(0, 10)}.csv`,
+      `attachment; filename=${service.exportFileName(req.query)}`,
     );
     return res.send(csv);
   } catch (error) {

@@ -49,10 +49,13 @@ function buildRefundEmailView({ attempt, reverse, original, ctx }) {
   const r = copy.refundEmail;
   const a = attempt.amounts || {};
   const voucherCents = Number(ctx.voucherReturnedCents ?? a.voucherReleasedCents ?? 0);
-  // As the three previews show: the service refund is what goes back (card + voucher);
-  // a withheld service fee / cancel fee is listed beside it, not inside it.
-  const total = Number(a.guestGetsCents || 0) + voucherCents;
-  const serviceRefund = total;
+  // The total is what Monri returns to the card. The voucher part of a voucher order goes
+  // back to the voucher and is its own row, not added to the total (RF-2026-000021: card
+  // 40.00 + voucher 120.00 showed a total of 160.00). With no card part (voucher only)
+  // the voucher amount is the total. A withheld service / cancel fee is listed beside it.
+  const cardCents = Number(a.guestGetsCents || 0);
+  const total = cardCents > 0 ? cardCents : voucherCents;
+  const serviceRefund = cardCents;
 
   let withheldCents = 0;
   let withheldLabel = "";
@@ -76,7 +79,7 @@ function buildRefundEmailView({ attempt, reverse, original, ctx }) {
     REFUND_ID: reverse.refund?.number || attempt.refundNumber || "",
     CURRENCY: original.currency || "EUR",
     REFUND_TOTAL: money(total),
-    REFUND_METHOD: refundMethodLabel({ original, cardCents: Number(a.cardCents || 0), voucherCents, copy }),
+    REFUND_METHOD: refundMethodLabel({ original, cardCents, voucherCents: cardCents > 0 ? 0 : voucherCents, copy }),
     APPROVED_AT: moment(attempt.approvedAt || new Date())
       .tz("Europe/Zagreb")
       .format(locale === "hr" ? "DD.MM.YYYY. HH:mm" : "DD/MM/YYYY HH:mm"),
@@ -121,6 +124,10 @@ function buildRefundEmailView({ attempt, reverse, original, ctx }) {
   if (!terms) html = stripDataBlock(html, "cancellation_terms");
   if (!withheldCents) html = stripDataBlock(html, "withheld");
   if (!voucherCents) html = stripDataBlock(html, "voucher_return");
+  if (!cardCents) {
+    html = stripDataBlock(html, "service_refund");
+    html = stripDataBlock(html, "bank_note");
+  }
   if (!docs.length) html = stripDataBlock(html, "attachments");
   if (!ticketDoc) html = stripDataBlock(html, "att_ticket_storno");
   if (!cancelFeeDoc) html = stripDataBlock(html, "att_cancel_fee");

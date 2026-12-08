@@ -141,7 +141,7 @@ module.exports = {
     breakdown: "Refund breakdown",
     original: "Originally paid",
     serviceRefund: "Approved service refund",
-    voucherReturn: "Of which returned to voucher",
+    voucherReturn: "Returned to voucher",
     bankNote: "When the amount shows on your account depends on the bank that issued your card.",
     attachments: "Attached documents",
     attTicketStorno: "Ticket invoice cancellation",

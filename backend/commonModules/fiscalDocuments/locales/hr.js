@@ -134,7 +134,7 @@ module.exports = {
     breakdown: "Obračun povrata",
     original: "Originalno plaćeno",
     serviceRefund: "Odobreni povrat usluge",
-    voucherReturn: "Od toga vraćeno na vaučer",
+    voucherReturn: "Vraćeno na vaučer",
     bankNote: "Kada će iznos biti vidljiv na računu ovisi o banci koja je izdala karticu.",
     attachments: "Dokumenti u privitku",
     attTicketStorno: "Storno računa za ulaznice",
