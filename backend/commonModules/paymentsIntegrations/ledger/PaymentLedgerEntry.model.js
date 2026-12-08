@@ -51,6 +51,24 @@ const FISCALIZATION_STATUSES = [
   "FISCALIZATION_FAILED",
 ];
 
+/** A sub-schema: its field `type` (person | company) would read as a type declaration inline. */
+const billingSnapshotSchema = new mongoose.Schema(
+  {
+    type: { type: String, enum: ["person", "company"] },
+    firstName: String,
+    lastName: String,
+    companyName: String,
+    taxId: String,
+    email: String,
+    street: String,
+    streetNumber: String,
+    city: String,
+    postalCode: String,
+    country: String,
+  },
+  { _id: false },
+);
+
 const paymentLedgerEntrySchema = new mongoose.Schema(
   {
     schemaVersion: { type: Number, default: 17 },
@@ -132,6 +150,7 @@ const paymentLedgerEntrySchema = new mongoose.Schema(
     /** Reservation prepayment: end of the free cancellation window at booking (policy snapshot). */
     freeCancelUntil: { type: Date, default: null },
     documentStatus: { type: String, enum: DOCUMENT_STATUSES, default: "PENDING", index: true },
+    documentGeneratedAt: { type: Date, default: null },
 
     // --- Refunds (written in phase 2; declared now so the list can filter) ---
     /** On an original: running totals of the refunded / in-flight base (the partial-refund lock). */
@@ -152,6 +171,33 @@ const paymentLedgerEntrySchema = new mongoose.Schema(
         guestRetainedCents: { type: Number },
         number: { type: String },
         emailSentAt: { type: Date },
+        /** Refund email delivery (phase 4): Mailgun id of the first send, mapped by api/mailgunWebhook.js. */
+        emailTo: { type: String },
+        emailMessageId: { type: String },
+        /** sent | delivered | bounced */
+        emailDeliveryStatus: { type: String },
+        /** Explicit resends (admin panel / app), logged; emailSentAt is not changed by them. */
+        emailResends: {
+          type: [
+            {
+              _id: false,
+              at: Date,
+              actorId: mongoose.Schema.Types.ObjectId,
+              actorRole: String,
+              channel: String,
+              to: String,
+              messageId: String,
+              deliveryStatus: String,
+              ok: Boolean,
+              error: String,
+            },
+          ],
+          default: undefined,
+        },
+        /** Billko document of this refund (phase 5): ticket storno / correction, cancel fee or subscription refund invoice. */
+        billkoInvoiceId: { type: mongoose.Schema.Types.ObjectId, ref: "BillkoInvoice" },
+        billkoInvoiceNumber: { type: String },
+        billkoKind: { type: String },
         note: { type: String },
         initiatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
         voucherReleasedCents: { type: Number },
@@ -205,6 +251,19 @@ const paymentLedgerEntrySchema = new mongoose.Schema(
     exclusionReason: { type: String, default: null },
 
     invoiceIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "BillkoInvoice" }],
+    /** Logging Schema v17 Party 2: the organizer as printed on the documents, at capture. */
+    organizerSnapshot: {
+      type: {
+        _id: false,
+        legalName: String,
+        taxId: String,
+        address: String,
+        venueName: String,
+      },
+      default: undefined,
+    },
+    /** Logging Schema v17 Party 3: the buyer, split as Billko billingInformation, at capture. */
+    billingSnapshot: { type: billingSnapshotSchema, default: undefined },
     /**
      * subscription_payment: what it paid for (Subscription transactions list):
      * { type: first_payment | renewal | upgrade, description, periodStart, periodEnd, contract, modules }.
@@ -230,6 +289,9 @@ paymentLedgerEntrySchema.index({
   statementId: 1,
   capturedAt: -1,
 });
+// Mailgun delivery webhook → refund email (phase 4).
+paymentLedgerEntrySchema.index({ "refund.emailMessageId": 1 }, { sparse: true });
+paymentLedgerEntrySchema.index({ "refund.emailResends.messageId": 1 }, { sparse: true });
 
 module.exports = mongoose.model("PaymentLedgerEntry", paymentLedgerEntrySchema);
 module.exports.PAYOUT_STATUSES = PAYOUT_STATUSES;

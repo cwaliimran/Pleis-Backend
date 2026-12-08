@@ -244,7 +244,8 @@ function stepSourceGates() {
   const ordering = extractFn(docSrc, "issueOrderingConfirmation");
   const reservation = extractFn(docSrc, "issueReservationConfirmation");
   const ticketing = extractFn(docSrc, "issueTicketingInvoices");
-  const handle = extractFn(docSrc, "handleSuccessfulPayment");
+  // handleSuccessfulPayment records document_status around runDocumentJob, which dispatches by kind.
+  const handle = extractFn(docSrc, "runDocumentJob");
   const menuFinalizer = readSrc(
     "backend/commonModules/paymentsIntegrations/dummyChargeForTesting/orderFinalizers/menuOrderFinalizerService.js",
   );
@@ -739,8 +740,8 @@ function stepRefundAndFields() {
   assert(
     resolveReferentDocumentDT({
       rawResponse: { dateAndTimeOfIssue: "01.01.2026T12:00:00" },
-    }) === "01.01.2026T12:00:00",
-    "referentDocumentDT resolved from original invoice",
+    }) === "2026-01-01T12:00:00+01:00",
+    "referentDocumentDT resolved from original invoice (legacy dd.MM.yyyy converted to ISO 8601, §11.4)",
   );
 
   const stornoFn = extractFn(
@@ -812,7 +813,7 @@ function stepRefundAndFields() {
   const payload = buildSubscriptionInvoicePayload({
     transaction: {
       orderNumber: "sub-dummy-1",
-      amount: 99,
+      amount: 9900, // MonriTransaction.amount is in cents
       paymentMethod: "card",
       subscriptionTypes: ["ordering", "reservations"],
     },
@@ -820,11 +821,13 @@ function stepRefundAndFields() {
       email: "pleis-dummy-org@example.invalid",
       firstName: "Org",
       lastName: "Dummy",
-      companyDetails: { name: "Dummy Org d.o.o.", oib: "11111111111" },
+      companyDetails: { name: "Dummy Org d.o.o.", oib: "34839111725" },
     },
     organization: { basicInfo: { name: "Dummy Org" } },
   });
-  assert(payload.type === InvoiceType.Electronic, "subscription eRačun is type 2");
+  // Billko §11.2: type 2 is "Copy"; production invoices are type 0.
+  assert(payload.type === InvoiceType.Normal, "subscription invoice is type 0 (Normal)");
+  assert(payload.payment[0].amount === 99, "subscription amount read from cents (9900 → 99.00)");
   assert(payload.createOrUpdateOrganizationCustomer === true, "creates org customer");
   assert(
     payload.products[0].taxRateLabels[0] === "Tg4",

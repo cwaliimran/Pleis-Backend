@@ -40,6 +40,10 @@ module.exports = {
     htmlLang: "hr",
     title: "Račun",
     titleSecondary: "Invoice",
+    titleStorno: "Storno računa",
+    titleStornoSecondary: "Invoice cancellation",
+    titleCorrection: "Ispravak računa",
+    titleCorrectionSecondary: "Invoice correction",
     pageWord: "stranica",
     details: "Podaci o računu",
     invoiceNumber: "Broj računa",
@@ -109,6 +113,10 @@ module.exports = {
     coveringHtml:
       "Potvrda o plaćanju je u privitku, a uvijek je dostupna i u aplikaciji pod\n              <strong>Novčanik → Povijest transakcija</strong>.<br><br>\n              Trebaš pomoć? Piši nam na",
     cancellationTitle: "Storno potvrde o plaćanju",
+    // Cancellation confirmation (Billko §5.4): what the refund covered.
+    refundedItems: "Vraćene stavke",
+    refundedAmount: "Vraćeni iznos",
+    totalRefunded: "Ukupno vraćeno",
   },
   refundEmail: {
     docTitle: "Odluka o povratu sredstava",
@@ -129,6 +137,16 @@ module.exports = {
     voucherReturn: "Od toga vraćeno na vaučer",
     bankNote: "Kada će iznos biti vidljiv na računu ovisi o banci koja je izdala karticu.",
     attachments: "Dokumenti u privitku",
+    attTicketStorno: "Storno računa za ulaznice",
+    attTicketCorrection: "Ispravak računa za ulaznice",
+    attTicketText: "Poništava račun {{ORIGINAL_INVOICE_NUMBER}} za ulaznice. Service fee se ne vraća, pa njegov račun ostaje.",
+    attTicketCorrectionText: "Ispravlja račun {{ORIGINAL_INVOICE_NUMBER}} za vraćene ulaznice. Service fee se ne vraća, pa njegov račun ostaje.",
+    attCancelFee: "Račun za naknadu za otkaz",
+    attCancelFeeText:
+      "{{CURRENCY}} {{CANCEL_FEE_AMOUNT}}, od toga osnovica {{CURRENCY}} {{CANCEL_FEE_BASE}} i PDV 25 % {{CURRENCY}} {{CANCEL_FEE_VAT}}. Naknada je zadržana iz povrata predujma.",
+    attSubscriptionStorno: "Storno računa za pretplatu",
+    attSubscriptionCorrection: "Ispravak računa za pretplatu",
+    attInvoiceText: "Odnosi se na račun {{ORIGINAL_INVOICE_NUMBER}}.",
     openInApp: "Otvori u aplikaciji",
     footerHtml:
       "Povrat je uvijek vidljiv i u aplikaciji pod\n              <strong>Novčanik → Povijest transakcija</strong>.<br><br>\n              Trebaš pomoć? Piši nam na <a href=\"mailto:{{SUPPORT_EMAIL}}\" style=\"color:#5B6270;\">{{SUPPORT_EMAIL}}</a>.",

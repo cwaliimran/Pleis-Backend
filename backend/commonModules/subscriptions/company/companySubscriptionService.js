@@ -88,6 +88,10 @@ function effectiveRates(sub, D) {
 
 /* ------------------------------------------------------------ due */
 
+/** A pending change saved after the due date (inside grace) waits for the charge after the unpaid one. */
+const changedDuringGrace = (sub) =>
+  Boolean(sub.pendingChange && sub.pendingChangeAt && sub.nextDueAt && new Date(sub.pendingChangeAt) > new Date(sub.nextDueAt));
+
 /**
  * What Pay now charges today.
  *   upgrade   a term upgrade waiting for its payment
@@ -109,7 +113,9 @@ function dueNow(sub, D, now = new Date()) {
     };
   }
   const startsAgain = !sub.startDate || sub.status === "Inactive";
-  const plan = sub.pendingChange && !startsAgain ? { ...planOf(sub), ...sub.pendingChange, px: sub.px || {} } : planOf(sub);
+  // §8: a change made during the grace period affects the next charge, not the unpaid one.
+  const changeForThisCharge = sub.pendingChange && !startsAgain && !changedDuringGrace(sub);
+  const plan = changeForThisCharge ? { ...planOf(sub), ...sub.pendingChange, px: sub.px || {} } : planOf(sub);
   const due = startsAgain || (sub.nextDueAt && new Date(sub.nextDueAt) <= now) || sub.billingState === "past_due";
   if (!due) return { kind: "none", amount: 0, lines: [] };
   const period = pricing.periodAmount(plan, D, lowered);
@@ -472,6 +478,7 @@ async function serviceFeeFor(companyId) {
 }
 
 module.exports = {
+  changedDuringGrace,
   serviceFeeFor,
   ORGANIZER_FIELDS,
   ADMIN_ONLY,

@@ -246,6 +246,18 @@ async function writePaymentLedgerEntry(event) {
     console.error("[ledger] v17 split failed, row written without it:", err.message);
   }
 
+  // Organizer and buyer snapshots (Logging Schema v17). Never blocks the capture row.
+  if (!doc.organizerSnapshot || !doc.billingSnapshot) {
+    try {
+      const { buildPartySnapshots } = require("./partySnapshots");
+      const snaps = await buildPartySnapshots(doc);
+      if (!doc.organizerSnapshot && snaps.organizerSnapshot) doc.organizerSnapshot = snaps.organizerSnapshot;
+      if (!doc.billingSnapshot && snaps.billingSnapshot) doc.billingSnapshot = snaps.billingSnapshot;
+    } catch (err) {
+      console.error("[ledger] party snapshots failed, row written without them:", err.message);
+    }
+  }
+
   // Matches the keyed row, or a row written before the backfill gave it a key.
   const idFilter = {
     $or: [

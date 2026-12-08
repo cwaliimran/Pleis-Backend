@@ -269,6 +269,9 @@ async function startRefund(input) {
             paymentMethod: original.paymentMethod,
             cardLast4: original.cardLast4,
             cardBrand: original.cardBrand,
+            // The reverse row documents the same parties as the payment it reverses.
+            organizerSnapshot: original.organizerSnapshot,
+            billingSnapshot: original.billingSnapshot,
             capturedAt: null,
             ...amounts.row,
             rates: { ...(original.rates || {}), processing: processingRate },
@@ -498,7 +501,8 @@ async function applyDeclined(attemptId, response, reason) {
     { new: true },
   ).lean();
   if (!attempt) return RefundAttempt.findById(attemptId).lean();
-  await PaymentLedgerEntry.updateOne({ _id: attempt.reverseEntryId }, { $set: { status: "failed", paymentStatus: "refund_declined" } });
+  // Nothing is ever issued for a declined refund: NONE is its terminal document_status (v17).
+  await PaymentLedgerEntry.updateOne({ _id: attempt.reverseEntryId }, { $set: { status: "failed", paymentStatus: "refund_declined", documentStatus: "NONE" } });
   await PaymentLedgerEntry.updateOne(
     { _id: attempt.originalEntryId, refundInFlightId: attempt._id },
     { $inc: { refundPendingBaseCents: -attempt.amounts.baseCents }, $set: { refundInFlightId: null, refundUnknown: false } },

@@ -153,54 +153,109 @@ async function issuePaymentConfirmation(input) {
   return regenerateAndStore(record, input);
 }
 
+/**
+ * Cancellation confirmation for one refund (Billko v3.5 §5.4, §13.2; Monri v1.9
+ * §6.6; #37). Not a tax document and never emailed: it stays in Wallet with the
+ * transaction and in the admin drawer.
+ *
+ *   input.reverseEntryId  the reverse ledger row; its id is the reference, so a
+ *                         retried refund returns the existing document.
+ *                         Absent on legacy callers: one cancellation per original.
+ *   input.amountCents     amount refunded (default: the original's amount)
+ *   input.items           refunded items, confirmation item shape
+ *   input.closes          false on a partial refund: the original stays ISSUED
+ *                         until the refund that completes it (default true)
+ */
 async function issueCancellationConfirmation(original, input = {}) {
   if (!original?._id) throw new Error("original_confirmation_required");
+  const reverseEntryId = input.reverseEntryId || null;
+  const closes = input.closes !== false;
   const existingCancel = await PaymentConfirmation.findOne({
     cancelsConfirmationId: original._id,
+    reverseEntryId,
   });
-  if (existingCancel) return existingCancel;
+  if (existingCancel) {
+    if (closes) await markOriginalCancelled(original);
+    return existingCancel;
+  }
 
   const confirmationNumber = await allocateConfirmationNumber();
   const issuedAt = new Date();
   const locale = resolveLocale(input.locale || original.locale);
   const amountCents =
-    input.amount != null
-      ? Math.round(Number(input.amount) * 100)
-      : original.amountCents;
+    input.amountCents != null
+      ? Math.round(Number(input.amountCents))
+      : input.amount != null
+        ? Math.round(Number(input.amount) * 100)
+        : original.amountCents;
+  const items = Array.isArray(input.items) && input.items.length ? input.items : original.items || [];
 
-  const record = await PaymentConfirmation.create({
-    confirmationNumber,
-    transactionId: input.transactionId || original.transactionId,
-    orderReference: original.orderReference,
-    orderId: original.orderId,
-    module: original.module,
-    organizerCompanyId: original.organizerCompanyId,
-    organization: original.organization,
-    customerUserId: original.customerUserId || null,
-    customerName: original.customerName,
-    customerEmail: original.customerEmail,
-    paidAt: original.paidAt,
-    paymentMethod: original.paymentMethod,
-    cardLast4: original.cardLast4,
-    cardBrand: original.cardBrand,
-    amountCents,
-    currency: original.currency || "EUR",
-    items: original.items || [],
-    voucherId: original.voucherId,
-    voucher: original.voucher,
-    status: "ISSUED",
-    issuedAt,
-    locale,
-    cancelsConfirmationId: original._id,
-    deliveryStatus: "pending",
-  });
-
-  if (original.status !== "CANCELLED") {
-    original.status = "CANCELLED";
-    await original.save();
+  let record;
+  try {
+    record = await PaymentConfirmation.create({
+      confirmationNumber,
+      // Reference = the reverse row (Billko §13.2); legacy: the Monri refund id.
+      transactionId: reverseEntryId
+        ? String(reverseEntryId)
+        : input.transactionId || original.transactionId,
+      orderReference: original.orderReference,
+      orderId: original.orderId,
+      module: original.module,
+      organizerCompanyId: original.organizerCompanyId,
+      organization: original.organization,
+      customerUserId: original.customerUserId || null,
+      customerName: original.customerName,
+      customerEmail: original.customerEmail,
+      paidAt: original.paidAt,
+      paymentMethod: original.paymentMethod,
+      cardLast4: original.cardLast4,
+      cardBrand: original.cardBrand,
+      amountCents,
+      currency: original.currency || "EUR",
+      items,
+      // The voucher block belongs to the payment; a cancellation never repeats it.
+      voucherId: null,
+      status: "ISSUED",
+      issuedAt,
+      locale,
+      cancelsConfirmationId: original._id,
+      reverseEntryId,
+      refundNumber: input.refundNumber || null,
+      deliveryStatus: "pending",
+    });
+  } catch (error) {
+    // Two runs raced on the same reverse row: return the one that won.
+    if (error?.code === 11000) {
+      const winner = await PaymentConfirmation.findOne({ cancelsConfirmationId: original._id, reverseEntryId });
+      if (winner) return winner;
+    }
+    throw error;
   }
 
-  // Min-spend reservation vouchers cannot be redeemed after refund.
+  if (closes) await markOriginalCancelled(original);
+
+  return regenerateAndStore(record, {
+    ...input,
+    amount: undefined,
+    items,
+    voucher: undefined,
+    isCancellation: true,
+    cancelledConfirmationNumber: original.confirmationNumber,
+    organizerLegalName: input.organizerLegalName,
+    organizerVenueName: input.organizerVenueName,
+    organizerAddress: input.organizerAddress,
+    organizerOib: input.organizerOib,
+    locale,
+    skipEmail: true,
+  });
+}
+
+/** Original → CANCELLED once fully refunded; a min-spend voucher can no longer be redeemed. */
+async function markOriginalCancelled(original) {
+  if (original.status !== "CANCELLED") {
+    await PaymentConfirmation.updateOne({ _id: original._id }, { $set: { status: "CANCELLED" } });
+    original.status = "CANCELLED";
+  }
   if (original.module === "RESERVATION" && original.orderId) {
     try {
       const { UserReservations } = require("../../reservations/UsersReservation");
@@ -218,17 +273,6 @@ async function issueCancellationConfirmation(original, input = {}) {
       );
     }
   }
-
-  return regenerateAndStore(record, {
-    ...input,
-    isCancellation: true,
-    cancelledConfirmationNumber: original.confirmationNumber,
-    organizerLegalName: input.organizerLegalName,
-    organizerVenueName: input.organizerVenueName,
-    organizerAddress: input.organizerAddress,
-    organizerOib: input.organizerOib,
-    locale,
-  });
 }
 
 async function regenerateAndStore(record, input) {
@@ -281,7 +325,9 @@ async function regenerateAndStore(record, input) {
   view.documentHash = documentHash;
   // Do not double-send on PDF regenerate; resend must be explicit.
   // skipEmail: the refund engine (v1.9) sends the refund decision email instead.
-  if (input.skipEmail !== true && (!record.emailSentAt || input.forceResend === true)) {
+  // A cancellation confirmation is never emailed (Monri v1.9 §6.6, Billko §8.6).
+  const isCancellation = Boolean(input.isCancellation || record.cancelsConfirmationId);
+  if (input.skipEmail !== true && !isCancellation && (!record.emailSentAt || input.forceResend === true)) {
     await emailConfirmation(record, input, view);
   }
   return record;
@@ -425,7 +471,64 @@ async function emailConfirmation(record, input, view) {
   }
 }
 
+/**
+ * Explicit resend of a payment confirmation email (Billko §8.6; #36 admin,
+ * #72 app). Sends the stored PDF again to the checkout email and logs it on
+ * the confirmation; emailSentAt keeps the first send. A cancellation
+ * confirmation is never emailed, so it cannot be resent.
+ */
+const RESEND_COOLDOWN_MS = 60 * 1000;
+async function resendConfirmationEmail(confirmationNumber, { actorId = null, actorRole = null, channel = null } = {}) {
+  const record = await PaymentConfirmation.findOne({ confirmationNumber });
+  if (!record) throw Object.assign(new Error("confirmation_not_found"), { statusCode: 404 });
+  if (record.cancelsConfirmationId) {
+    throw Object.assign(new Error("cancellation_confirmation_not_emailed"), { statusCode: 400 });
+  }
+  const last = (record.resends || []).filter((r) => r.ok).slice(-1)[0];
+  if (last && Date.now() - new Date(last.at).getTime() < RESEND_COOLDOWN_MS) {
+    throw Object.assign(new Error("resend_too_soon"), { statusCode: 429 });
+  }
+
+  const Organizations = require("@OrganizationModel");
+  const { getOrganizerParty, formatOrganizerAddress } = require("../../paymentsIntegrations/billko/billkoCredentials");
+  const organization = record.organization
+    ? await Organizations.findById(record.organization).select("basicInfo location creator").lean()
+    : null;
+  const party = await getOrganizerParty(record.organizerCompanyId || organization?.creator, organization).catch(() => ({}));
+  const input = {
+    organizerLegalName: party?.companyName || "",
+    organizerVenueName: party?.venueName || organization?.basicInfo?.name || "",
+    organizerAddress: party?.address || formatOrganizerAddress(organization?.location) || "",
+    organizerOib: party?.oib || "",
+    locale: record.locale,
+  };
+
+  const firstSentAt = record.emailSentAt;
+  const firstMessageId = record.emailMessageId;
+  const firstStatus = record.deliveryStatus;
+  const entry = { at: new Date(), actorId, actorRole, channel, to: record.customerEmail, ok: false };
+  try {
+    await emailConfirmation(record, input, null);
+    const sent = record.emailSentAt && record.emailSentAt !== firstSentAt;
+    entry.ok = Boolean(sent);
+    entry.messageId = sent ? record.emailMessageId : null;
+    if (!sent) entry.error = "mailgun_send_failed";
+  } catch (error) {
+    entry.error = error.message;
+  }
+  // The first send stays the confirmation's own record; resends are logged beside it.
+  if (firstSentAt) {
+    record.emailSentAt = firstSentAt;
+    record.emailMessageId = firstMessageId;
+    record.deliveryStatus = entry.ok ? "sent" : firstStatus;
+  }
+  record.resends = [...(record.resends || []), entry];
+  await record.save();
+  return { record, resend: entry };
+}
+
 module.exports = {
+  resendConfirmationEmail,
   generateVoucherCode,
   allocateConfirmationNumber,
   issuePaymentConfirmation,

@@ -217,7 +217,17 @@ Refunds: Monri refund handler issues a cancellation confirmation when a `Payment
 
 ### Mailgun delivery webhook
 
-`POST /api/v1/webhooks/mailgun/delivery` maps Mailgun `delivered` / `bounced|failed` events onto `PaymentConfirmation.deliveryStatus`. Auth: HMAC signature (`MAILGUN_WEBHOOK_SIGNING_KEY` or `MAILGUN_API_KEY`) and/or `x-mailgun-webhook-secret` matching `MAILGUN_WEBHOOK_SECRET`. Matching prefers `emailMessageId` (stored from Mailgun send `id`), then `confirmationNumber` (+ recipient). Updates are idempotent; bounce never deletes the confirmation.
+`POST /api/v1/webhooks/mailgun/delivery` maps Mailgun `delivered` / `bounced|failed` events onto `PaymentConfirmation.deliveryStatus`. Auth: HMAC signature (`MAILGUN_WEBHOOK_SIGNING_KEY` or `MAILGUN_API_KEY`) and/or `x-mailgun-webhook-secret` matching `MAILGUN_WEBHOOK_SECRET`. Matching prefers `emailMessageId` (stored from Mailgun send `id`), then `confirmationNumber` (+ recipient). Updates are idempotent; bounce never deletes the confirmation. Unmatched ids are tried against confirmation resends (`resends.messageId`) and the refund email of a reverse row (`refund.emailMessageId`, `refund.emailResends.messageId` → `refund.emailDeliveryStatus`); a late `delivered` never overrides `bounced`.
+
+### Phase 4 additions (2026-12-08)
+
+- **Cancellation confirmation per refund**: `issueCancellationConfirmation(original, { reverseEntryId, amountCents, items, closes })` — one per reverse row (unique index `order_cancel_reverse_unique`), lists the refunded items or "Refunded amount", original CANCELLED only when `closes`. Never emailed.
+- **Resend**: `POST …/fiscal-documents/confirmations/:number/resend` (admin, or the guest in the app) and `POST …/fiscal-documents/refunds/:reverseEntryId/resend`. Logged on the record and in `DocumentAuditLog`; the first send's `emailSentAt` is kept; 60 s guard.
+- **Documents of a transaction**: `GET …/fiscal-documents/by-transaction/:id` (ledger id, reverse row id or order id) → documents + refunds, scoped per role (`api/transactionDocuments.js`).
+- **Signed links**: `GET …/fiscal-documents/links/:type/:id` → 5-minute URL to `GET …/fiscal-documents/signed?token=…` (PDF inline). Used by the guest app.
+- **ZIP**: `POST …/fiscal-documents/zip { entryIds, filters }` (admin / organizer, max 50), with `manifest.txt`.
+- **document_status**: `documentStatus.js`, set from the job outcome, the sweeper and the refund side effect.
+- **Reconciliation**: `GET|POST …/fiscal-documents/reconciliation[/run]` (admin).
 
 ---
 
@@ -293,3 +303,25 @@ node backend/commonModules/fiscalDocuments/scripts/verifyPaymentRedesign.js
 ```
 
 Writes HTML previews to `tmp/payment-confirmation-previews/` and asserts wiring (job kinds, enqueue sites, template tokens, ZKI, deliveryStatus, tax labels, Billko storno env gate, partial storno path, Mailgun delivery webhook).
+
+## Phase 5 additions (Billko documents of a refund)
+
+- After Monri approves a refund, side effect `billko` runs `jobs/refundDocuments.js#issueRefundDocument`:
+  ticket storno (`POST /invoices/refund`, organizer key) when the refund covers the whole ticket invoice,
+  otherwise a correction (`transactionType 1` + referent pair); cancel fee invoice (PLEIS key, `FEE-CANCEL`)
+  for a guest-cancelled reservation with `guest_retained_cents`; subscription refund invoice. The service
+  fee invoice is never cancelled.
+- orderNumber of every refund document = the reverse ledger row id. Before creating, the local row and
+  then Billko (`GET /invoices?orderNumber=`) are checked, so a retry never issues a second document.
+- The reverse row stores `refund.billkoInvoiceId / billkoInvoiceNumber / billkoKind`; the invoice row
+  stores `reverseEntryId`, `cancelsInvoiceId`, `invoiceRole`, `transactionType`.
+- The refund email attaches the fiscalized PDF. If Billko fails, the email waits
+  (`sideEffects.emailWaitingSince`, at most 6 failures or 24 h) and the document sweeper re-runs the
+  refund's side effects; after that it goes without the attachment and reconciliation reports the gap.
+- Gates: storno / correction / refund invoice need `BILLKO_FISCALIZE_ENABLED` and `BILLKO_STORNO_ENABLED`;
+  the cancel fee invoice needs `BILLKO_FISCALIZE_ENABLED`. With a gate off the effect records `skipped`.
+- Ticket invoices are issued at the first check-in and leave out tickets refunded before that.
+- Billko API shapes seen on the test host (8 Dec 2026): dates are ISO 8601 with offset both ways
+  (`formatBillkoDate`); `GET /invoices?orderNumber=` is camelCase with lines in `invoiceProducts` and
+  `transactionType` "Sale" / "Refund"; `GET /invoices/{id}` is PascalCase (`Base64Content`,
+  `DateAndTimeOfIssue`); `/invoices/refund` keeps the original's orderNumber and sets `referentInvoiceId`.

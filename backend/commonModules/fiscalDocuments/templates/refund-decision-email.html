@@ -147,13 +147,16 @@
                 {{LBL_ATTACHMENTS}}
               </div>
               <div data-block="att_ticket_storno" style="margin-top:8px;font-size:13px;color:#1B3F86;">
-                <strong>Storno računa za ulaznice {{STORNO_INVOICE_NUMBER}}</strong><br>
-                Poništava račun {{ORIGINAL_INVOICE_NUMBER}} za ulaznice. Service fee se ne vraća, pa njegov račun ostaje.
+                <strong>{{ATT_TICKET_TITLE}} {{STORNO_INVOICE_NUMBER}}</strong><br>
+                {{ATT_TICKET_TEXT}}
               </div>
               <div data-block="att_cancel_fee" style="margin-top:8px;font-size:13px;color:#1B3F86;">
-                <strong>Račun za naknadu za otkaz {{CANCEL_FEE_INVOICE_NUMBER}}</strong><br>
-                {{CURRENCY}} {{CANCEL_FEE_AMOUNT}}, od toga osnovica {{CURRENCY}} {{CANCEL_FEE_BASE}} i PDV 25 % {{CURRENCY}} {{CANCEL_FEE_VAT}}.
-                Naknada je zadržana iz povrata predujma.
+                <strong>{{ATT_CANCEL_FEE_TITLE}} {{CANCEL_FEE_INVOICE_NUMBER}}</strong><br>
+                {{ATT_CANCEL_FEE_TEXT}}
+              </div>
+              <div data-block="att_invoice" style="margin-top:8px;font-size:13px;color:#1B3F86;">
+                <strong>{{ATT_INVOICE_TITLE}} {{REFUND_INVOICE_NUMBER}}</strong><br>
+                {{ATT_INVOICE_TEXT}}
               </div>
             </td>
           </tr>

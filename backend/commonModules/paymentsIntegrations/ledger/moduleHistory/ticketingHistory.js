@@ -27,7 +27,27 @@ const INVOICE_STATUS_OF = {
   fiscalization_failed: "error",
   refunded: "voided",
 };
-const INVOICE_ROLE_OF = { service_fee: "ticketing_service_fee", tickets: "ticketing_tickets", refund_storno: "refund_storno" };
+const INVOICE_ROLE_OF = {
+  service_fee: "ticketing_service_fee",
+  tickets: "ticketing_tickets",
+  refund_storno: "refund_storno",
+  // Phase 5 refund documents of the ticket invoice (Billko §4.5).
+  ticket_storno: "refund_storno",
+  ticket_correction: "refund_storno",
+};
+const STORNO_KINDS = ["refund_storno", "ticket_storno", "ticket_correction"];
+
+/**
+ * Invoice pair (Billko §13.3: a ticket purchase has exactly two invoices). Complete:
+ * the ticket invoice and, when a service fee was charged, its invoice. An organizer
+ * never sees the service fee invoice, so for it the ticket invoice decides.
+ */
+function invoicePairOf(invoices, order, isSuperAdmin) {
+  const hasTickets = invoices.some((inv) => inv.kind === "tickets");
+  const feeCharged = Number(order?.orderPricing?.taxAmount || 0) > 0;
+  const hasFee = invoices.some((inv) => inv.kind === "service_fee");
+  return hasTickets && (!isSuperAdmin || !feeCharged || hasFee) ? "complete" : "incomplete";
+}
 
 /* ------------------------------------------------------------------ loads */
 
@@ -215,7 +235,8 @@ function buildTicketRows(b, ctx, isSuperAdmin, now = Date.now()) {
     invoiceRoles: [...new Set(invoices.map((inv) => INVOICE_ROLE_OF[inv.kind]).filter(Boolean))],
     missingFiscalNumber: invoices.some((inv) => inv.status === "fiscalized" && !inv.fiscalizationNumber),
     billkoErrors: invoices.some((inv) => inv.status === "fiscalization_failed"),
-    hasStorno: invoices.some((inv) => inv.kind === "refund_storno"),
+    hasStorno: invoices.some((inv) => STORNO_KINDS.includes(inv.kind)),
+    invoicePair: invoicePairOf(invoices, order, isSuperAdmin),
     scannedAt: lastScan ? c.zagrebIso(lastScan.checkedInAt) : undefined,
     eventStartAt: c.zagrebIso(start) || "",
     eventEndAt: c.zagrebIso(end) || undefined,
@@ -511,13 +532,24 @@ async function compile(scope, query) {
   const invoiceStatuses = pills(f.invoiceStatus);
   const invoiceRoles = pills(f.invoiceRole);
   const invoiceTris = ["missingFiscalNumber", "billkoErrors", "hasStorno"].filter((id) => !c.isAny(c.asString(f[id])));
+  const invoicePair = c.isAny(c.asString(f.invoicePair)) ? null : c.asString(f.invoicePair);
+  if (invoicePair) {
+    need.add("invoices");
+    const hasTickets = { "_inv.kind": "tickets" };
+    let complete = hasTickets;
+    if (scope.isSuperAdmin) {
+      need.add("order");
+      complete = { $and: [hasTickets, { $or: [{ "_inv.kind": "service_fee" }, { "_order.orderPricing.taxAmount": { $not: { $gt: 0 } } }] }] };
+    }
+    computed.push(invoicePair === "complete" ? complete : { $nor: [complete] });
+  }
   if (invoiceStatuses.length || invoiceRoles.length || invoiceTris.length) {
     need.add("invoices");
     if (invoiceStatuses.length) computed.push({ "_inv.status": { $in: [...rawsOf(INVOICE_STATUS_OF, invoiceStatuses), ...invoiceStatuses] } });
     if (invoiceRoles.length) computed.push({ "_inv.kind": { $in: rawsOf(INVOICE_ROLE_OF, invoiceRoles) } });
     computed.push(c.triClause(f.missingFiscalNumber, { _inv: { $elemMatch: { status: "fiscalized", fiscalizationNumber: { $in: [null, ""] } } } }));
     computed.push(c.triClause(f.billkoErrors, { "_inv.status": "fiscalization_failed" }));
-    computed.push(c.triClause(f.hasStorno, { "_inv.kind": "refund_storno" }));
+    computed.push(c.triClause(f.hasStorno, { "_inv.kind": { $in: STORNO_KINDS } }));
   }
   const settlements = pills(f.settlementStatus);
   const batch = c.one(f.batch);
@@ -537,7 +569,7 @@ async function compile(scope, query) {
   stored.push(await searchClause(query.search));
 
   const lookups = [];
-  if (need.has("order")) lookups.push(...lookupOne("ticketingorders", "order", { purpose: 1, paymentDetails: 1, ticketsPurchased: 1 }, "_order"));
+  if (need.has("order")) lookups.push(...lookupOne("ticketingorders", "order", { purpose: 1, paymentDetails: 1, ticketsPurchased: 1, "orderPricing.taxAmount": 1 }, "_order"));
   if (need.has("ledger")) lookups.push(...c.ledgerLookup("TICKETING", "order"));
   if (need.has("event")) lookups.push(...lookupOne("events", "ticket.snapshot.event", { schedule: 1 }, "_event"));
   if (need.has("invoices")) {

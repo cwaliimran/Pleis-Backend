@@ -25,6 +25,8 @@ function renewalSet(sub, plan, paidAt) {
   const months = pricing.TERM_MONTHS[plan.contract] || 1;
   // Paid within the grace period: the dates do not change (§8) — the new period starts at the old due date.
   const periodStart = sub.nextDueAt ? new Date(sub.nextDueAt) : paidAt;
+  // A change saved during grace was not part of this charge: it stays for the next one (§8).
+  const keepChange = svc.changedDuringGrace(sub);
   return {
     modules: plan.modules,
     orgs: plan.orgs,
@@ -34,8 +36,8 @@ function renewalSet(sub, plan, paidAt) {
     billingState: "current",
     graceUntil: null,
     remindersSent: [],
-    pendingChange: null,
-    pendingChangeAt: null,
+    pendingChange: keepChange ? sub.pendingChange : null,
+    pendingChangeAt: keepChange ? sub.pendingChangeAt : null,
     lastPaidAt: paidAt,
   };
 }
@@ -164,9 +166,8 @@ async function applyPayment({ sub, kind, plan, setupFee, paidAt, actor = { role:
 }
 
 /** Finalizer hook: the Monri payment of a subscription was approved. Idempotent. */
-async function applyPaidTransaction(orderNumber) {
+async function applyPaidTransaction(orderNumber, { now = new Date() } = {}) {
   const MonriTransaction = require("../../paymentsIntegrations/monri/MonriTransaction");
-  const now = new Date();
   const tx = await MonriTransaction.findOneAndUpdate(
     { orderNumber: String(orderNumber), "subscriptionPayment.kind": { $ne: null }, "subscriptionPayment.appliedAt": null },
     { $set: { "subscriptionPayment.appliedAt": now } },

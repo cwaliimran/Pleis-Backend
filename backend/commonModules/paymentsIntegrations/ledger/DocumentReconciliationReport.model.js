@@ -6,7 +6,29 @@ const mongoose = require("mongoose");
  */
 const exceptionSchema = new mongoose.Schema(
   {
-    code: { type: String, enum: ["DOCUMENT_WITHOUT_CAPTURE", "CAPTURE_WITHOUT_DOCUMENT"], required: true },
+    code: {
+      type: String,
+      enum: [
+        "DOCUMENT_WITHOUT_CAPTURE",
+        "CAPTURE_WITHOUT_DOCUMENT",
+        // phase 4 (Billko v3.5 §13.3)
+        "CONFIRMATION_WITHOUT_PDF",
+        "CONFIRMATION_EMAIL_BOUNCED",
+        "REFUND_WITHOUT_DOCUMENT",
+        "REFUND_WITHOUT_EMAIL",
+        "REFUND_EMAIL_BOUNCED",
+        "SERVICE_FEE_STORNO",
+        "CANCEL_FEE_INVOICE_MISSING",
+        // phase 5 (Billko v3.5 §13.3)
+        "DOCUMENT_FOR_DECLINED_REFUND",
+        "FEE_NOT_ON_COMMISSION_INVOICE",
+      ],
+      required: true,
+    },
+    /** Held by a switched-off Billko flag: listed, not counted against "ok". */
+    expected: { type: Boolean, default: false },
+    note: { type: String, default: "" },
+    ledgerEntryId: { type: mongoose.Schema.Types.ObjectId, default: null },
     documentType: { type: String, default: "" },
     documentId: { type: mongoose.Schema.Types.ObjectId, default: null },
     documentNumber: { type: String, default: "" },

@@ -86,6 +86,12 @@ async function collect(scope, query = {}) {
     };
   });
 
+  // The card a payment used: from Monri's answer (the ledger row of a subscription has none).
+  const paidTx = await MonriTransaction.find({ orderNumber: { $in: entries.map((e) => String(e.orderId || "")).filter(Boolean) } })
+    .select("orderNumber rawCallback.cc_type rawCallback.masked_pan")
+    .lean();
+  const cardOf = new Map(paidTx.map((t) => [t.orderNumber, t.rawCallback || {}]));
+
   const seen = new Set();
   const paidRows = entries
     .map((e) => {
@@ -107,8 +113,8 @@ async function collect(scope, query = {}) {
         periodStart: meta.periodStart ? c.zagrebIso(meta.periodStart).slice(0, 10) : c.zagrebIso(at)?.slice(0, 10) || "",
         periodEnd: meta.periodEnd ? c.zagrebIso(meta.periodEnd).slice(0, 10) : "",
         amount: c.round2((e.grossCents ?? e.amountCents ?? 0) / 100),
-        cardBrand: CARD_BRAND(e.cardBrand),
-        cardLast4: e.cardLast4 || "••••",
+        cardBrand: CARD_BRAND(e.cardBrand || cardOf.get(String(e.orderId))?.cc_type),
+        cardLast4: e.cardLast4 || String(cardOf.get(String(e.orderId))?.masked_pan || "").slice(-4) || "••••",
         status: e.paymentStatus === "failed" || e.status === "failed" ? "failed" : "paid",
         invoice: invoice?.invoiceNumber ? { number: invoice.invoiceNumber, downloadable: true, id: String(invoice._id) } : null,
       };

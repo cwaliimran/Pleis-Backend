@@ -102,7 +102,12 @@ function dataTokens(data) {
 
 function fillTokens(html, data, itemRowsHtml, kind, copyOverrides = {}) {
   const locale = resolveLocale(data.locale);
-  const tokens = { ...copyTokens(getCopy(locale), kind), ...copyOverrides };
+  const c = getCopy(locale).confirmation;
+  // A cancellation lists what the refund covered, not what was paid.
+  const cancellation = data.isCancellation
+    ? { SECTION_ITEMS: c.refundedItems, LBL_AMOUNT: c.refundedAmount, LBL_TOTAL_PAID: c.totalRefunded }
+    : {};
+  const tokens = { ...copyTokens(getCopy(locale), kind), ...cancellation, ...copyOverrides };
   html = fillRawTokens(html, tokens);
   html = fillEscapedTokens(html, dataTokens(data));
   return html.split("{{ITEM_ROWS}}").join(itemRowsHtml || "");

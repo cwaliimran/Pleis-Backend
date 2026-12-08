@@ -11,6 +11,9 @@
  *   2. Queues a document for every captured Pleis payment (ordering,
  *      reservation) that still has none, covering jobs that were never queued
  *      or have dropped out of the queue.
+ *   3. Re-runs the side effects of an approved refund whose Billko document
+ *      failed (phase 5): the storno / correction / cancel fee invoice is retried
+ *      and the refund email that waited for it goes out (Billko §13.1).
  *
  * Safe to repeat: issuing is idempotent — an existing confirmation is reused
  * (only a missing PDF or email is redone) and a Billko invoice that exists is
@@ -35,6 +38,8 @@ const PERMANENT_FAILURES = [
   /^original_confirmation_required$/,
   /^fiscal_document_job_invalid$/,
   /^unsupported_fiscal_document_kind/,
+  /^billko_buyer_oib_invalid$/,
+  /^subscription_invoice_empty$/,
 ];
 
 const isPermanentFailure = (reason) =>
@@ -79,7 +84,7 @@ async function enqueueMissingDocuments(now) {
     },
     { module: 1, orderId: 1 },
   ).lean();
-  const counts = { missing: 0, queued: 0, alreadyQueued: 0 };
+  const counts = { missing: 0, queued: 0, alreadyQueued: 0, statusFilled: 0 };
   if (!rows.length) return counts;
 
   const ids = rows.map((row) => row.orderId);
@@ -88,6 +93,14 @@ async function enqueueMissingDocuments(now) {
     BillkoInvoice.distinct("orderId", { orderId: { $in: ids } }),
   ]);
   const documented = new Set([...withConfirmation, ...withInvoice].map(String));
+
+  // document_status: rows whose documents exist (e.g. issued before phase 4, or
+  // by a retry the job outcome missed) become GENERATED.
+  const { markPurchaseDocumentStatus } = require("../documentStatus");
+  for (const row of rows) {
+    if (!documented.has(String(row.orderId))) continue;
+    counts.statusFilled += await markPurchaseDocumentStatus({ module: row.module, orderId: row.orderId }, "GENERATED");
+  }
 
   for (const row of rows) {
     if (documented.has(String(row.orderId))) continue;
@@ -111,14 +124,49 @@ async function enqueueMissingDocuments(now) {
   return counts;
 }
 
+const REFUND_RETRY_MIN_AGE_MS = 2 * 60 * 1000;
+const MAX_REFUND_RETRIES_PER_RUN = 25;
+
+/** Approved refunds whose Billko document failed, or whose email waits for it. */
+async function retryRefundDocuments(now) {
+  const RefundAttempt = require("../../paymentsIntegrations/refunds/RefundAttempt.model");
+  const { runSideEffects } = require("../../paymentsIntegrations/refunds/refundSideEffects");
+  const attempts = await RefundAttempt.find(
+    {
+      status: "approved",
+      approvedAt: { $gte: new Date(now - MAX_AGE_MS), $lte: new Date(now - REFUND_RETRY_MIN_AGE_MS) },
+      // At most 12 recorded failures: past that it needs a person (reconciliation lists it).
+      "sideEffects.errors.11": { $exists: false },
+      $or: [
+        { "sideEffects.billko": { $exists: false }, "sideEffects.errors.name": "billko" },
+        { "sideEffects.emailWaitingSince": { $exists: true }, "sideEffects.email": { $exists: false } },
+      ],
+    },
+    { _id: 1 },
+  )
+    .limit(MAX_REFUND_RETRIES_PER_RUN)
+    .lean();
+  const counts = { refundRetried: 0 };
+  for (const a of attempts) {
+    try {
+      await runSideEffects(a._id);
+      counts.refundRetried += 1;
+    } catch (err) {
+      console.error(`[document-sweeper] refund ${a._id}:`, err.message);
+    }
+  }
+  return counts;
+}
+
 async function sweepFiscalDocuments({ now = Date.now() } = {}) {
   const retried = await retryFailedJobs(now);
   const missing = await enqueueMissingDocuments(now);
-  const summary = { ...retried, ...missing };
-  if (summary.retried || summary.queued || summary.permanent || summary.missing) {
+  const refunds = await retryRefundDocuments(now);
+  const summary = { ...retried, ...missing, ...refunds };
+  if (summary.retried || summary.queued || summary.permanent || summary.missing || summary.statusFilled || summary.refundRetried) {
     console.log("[document-sweeper]", JSON.stringify(summary));
   }
   return summary;
 }
 
-module.exports = { sweepFiscalDocuments, isPermanentFailure };
+module.exports = { sweepFiscalDocuments, isPermanentFailure, retryRefundDocuments };

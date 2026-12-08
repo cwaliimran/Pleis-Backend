@@ -51,7 +51,8 @@ function openConfirmationInApp(req, res) {
  * (`GET /app/open/resolve?id=…`). The email link opens the app with
  * `com.pleis://wallet/<id>` and the app asks this which screen to show.
  *
- * The id is whatever the email carried: a confirmation number (PC-…), a menu
+ * The id is whatever the email carried: a confirmation number (PC-…), a Refund
+ * ID (RF-…, refund email), a menu
  * order number, a reservation booking id, or the order / reservation /
  * ticket order id itself. Only the guest's own order, reservation or tickets
  * resolve; anything else (unknown id, someone else's) is `{ type: "wallet" }`,
@@ -104,6 +105,13 @@ async function resolveOpenTarget({ id, userId }) {
     .lean();
   if (confirmation) {
     return (await byModule[confirmation.module]?.(confirmation.orderId)) || wallet;
+  }
+
+  // Refund email (phase 4): the Refund ID RF-YYYY-NNNNNN of the reverse row.
+  if (/^RF-\d{4}-\d+$/i.test(ref)) {
+    const PaymentLedgerEntry = require("../../paymentsIntegrations/ledger/PaymentLedgerEntry.model");
+    const reverse = await PaymentLedgerEntry.findOne({ "refund.number": ref.toUpperCase() }).select("module orderId").lean();
+    return (reverse && (await byModule[reverse.module]?.(reverse.orderId))) || wallet;
   }
 
   const order = await Orders.findOne({ orderNumber: ref }).select("_id").lean();

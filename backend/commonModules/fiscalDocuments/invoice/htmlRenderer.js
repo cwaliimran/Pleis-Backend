@@ -52,12 +52,12 @@ function customerFromBilling(billing = {}, locale, extras = {}) {
   };
 }
 
-function buildItemRows(products = [], locale) {
+function buildItemRows(products = [], locale, sign = 1) {
   const itemFallback = getCopy(locale).invoicePdf.item;
   return products
     .map((product) => {
       const qty = Number(product.quantity || 0);
-      const unit = toGross(product.unitRetailPrice);
+      const unit = toGross(sign * product.unitRetailPrice);
       const amount = toGross(unit * qty);
       const vat = displayPercent(product.taxRateLabels?.[0]);
       const note = String(product.note || "").trim();
@@ -119,6 +119,15 @@ function renderFiscalInvoiceHtml(invoice, extras = {}) {
     0,
   );
   const issuedAt = formatZagreb(invoice.createdAt || new Date(), locale);
+  // A storno / correction (transactionType 1, Billko §11.2) prints its amounts negative.
+  const refundDoc = Number(invoice.transactionType || result.transactionType || 0) === 1;
+  const sign = refundDoc ? -1 : 1;
+  const role = invoice.invoiceRole || (refundDoc ? "storno" : "original");
+  const title = !refundDoc
+    ? { main: labels.title, secondary: labels.titleSecondary }
+    : role === "correction"
+      ? { main: labels.titleCorrection || labels.title, secondary: labels.titleCorrectionSecondary || labels.titleSecondary }
+      : { main: labels.titleStorno || labels.title, secondary: labels.titleStornoSecondary || labels.titleSecondary };
   const footer = labels.footer
     .split("{{ISSUED_AT}}")
     .join(issuedAt)
@@ -134,8 +143,8 @@ function renderFiscalInvoiceHtml(invoice, extras = {}) {
 
   let html = fillTokens(readTemplate(), {
     HTML_LANG: labels.htmlLang,
-    DOC_TITLE: labels.title,
-    DOC_TITLE_SECONDARY: labels.titleSecondary,
+    DOC_TITLE: title.main,
+    DOC_TITLE_SECONDARY: title.secondary,
     PAGE_WORD: labels.pageWord,
     SECTION_DETAILS: labels.details,
     LABEL_INVOICE_NUMBER: labels.invoiceNumber,
@@ -172,9 +181,9 @@ function renderFiscalInvoiceHtml(invoice, extras = {}) {
     CUSTOMER_EMAIL: customer.email,
     CUSTOMER_ADDRESS: customer.address,
     CURRENCY: invoice.currency || "EUR",
-    TOTAL_AMOUNT: Number(invoice.amount || total || 0).toFixed(2),
+    TOTAL_AMOUNT: (sign * Number(invoice.amount || total || 0)).toFixed(2),
     INVOICE_NOTE: resolveInvoiceNote(invoice, result, extras),
-    itemRowsHtml: buildItemRows(products, locale),
+    itemRowsHtml: buildItemRows(products, locale, sign),
   });
   if (!fiscalProtectionCode) {
     html = stripDataBlock(html, "zki");

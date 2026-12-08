@@ -87,7 +87,20 @@ async function persistCommissionInvoice({
           remote?.fiscalProtectionCode || remote?.zki || remote?.ZKI || "",
         invoicePreviewLink: remote?.invoicePreviewLink || "",
         status: remote?.fiscalizationNumber ? "fiscalized" : "created",
-        rawResponse: { ...(remote || {}), products: payload.products },
+        rawResponse: {
+          ...(remote || {}),
+          products: payload.products,
+          billingInformation: payload.billingInformation,
+          payment: payload.payment,
+          note: payload.note,
+        },
+        transactionType: payload.transactionType || 0,
+        invoiceRole: payload.transactionType === 1 ? "correction" : "original",
+        // Billko §9.3 / Logging Schema v17 billko_invoice_log.
+        fiscalizeRunId: payload.meta?.fiscalizeRunId || null,
+        statementIds: payload.meta?.statementIds?.length ? payload.meta.statementIds : undefined,
+        amountDueCents: payload.meta?.amountDueCents ?? null,
+        amountRetainedCents: payload.meta?.amountRetainedCents ?? null,
         lastError: remote?.fiscalizationNumber
           ? ""
           : "invoice_created_but_not_fiscalized",
@@ -208,6 +221,7 @@ async function fiscalizePaidOut({ actorId = null, notes = "", forceLive = false 
     try {
       payload = buildCommissionInvoicePayload({
         orderNumber,
+        fiscalizeRunId: ref,
         user,
         statementOrBatchRef: ref,
         moduleLines,

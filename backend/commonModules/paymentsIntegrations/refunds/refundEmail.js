@@ -4,8 +4,10 @@
  * claimed atomically before sending and released again if Mailgun fails, so a
  * retried Monri call never sends a second email.
  *
- * Phase 2 sends no attachments: the attachment blocks (ticket storno, cancel
- * fee invoice) are always removed until phase 5 issues those documents.
+ * Phase 5: the Billko document of the refund (ticket storno / correction, cancel
+ * fee invoice, subscription refund invoice; fiscalDocuments/jobs/refundDocuments.js)
+ * is attached as a PDF and named in the "Attached documents" block. Without one
+ * the block is removed.
  */
 const fs = require("fs");
 const path = require("path");
@@ -89,18 +91,40 @@ function buildRefundEmailView({ attempt, reverse, original, ctx }) {
     VOUCHER_CODE: ctx.voucherCode || "",
     VOUCHER_RETURN_AMOUNT: money(voucherCents),
     CUSTOMER_FIRST_NAME: (ctx.confirmation?.customerName || ctx.customer?.firstName || "").split(" ")[0] || "",
-    APP_DEEPLINK: buildConfirmationOpenUrl(ctx.confirmation?.confirmationNumber || ""),
+    // Lands on the refunded transaction (openAppRedirect resolves RF-…; tickets have no PC confirmation).
+    APP_DEEPLINK: buildConfirmationOpenUrl(reverse.refund?.number || attempt.refundNumber || ctx.confirmation?.confirmationNumber || ""),
     LOGO_SRC: resolveLogoSrc({ forEmail: true }),
     PLEIS_LEGAL_NAME: process.env.PLEIS_LEGAL_NAME || "Utopia Technologies d.o.o.",
     PLEIS_WEB: String(resolvePleisWeb() || "").replace(/^https?:\/\//, "").replace(/\/$/, ""),
     SUPPORT_EMAIL: resolvePleisSupportEmail(),
   };
 
+  // Billko documents of this refund (phase 5), attached when fiscalized.
+  const docs = attachableDocuments(ctx.documents);
+  const ticketDoc = docs.find((d) => d.kind === "ticket_storno" || d.kind === "ticket_correction");
+  const cancelFeeDoc = docs.find((d) => d.kind === "cancel_fee");
+  const invoiceDoc = docs.find((d) => d.kind === "subscription_refund");
+  const cancelledNumber = (d) => ctx.originalInvoiceNumbers?.[String(d?.cancelsInvoiceId || "")] || "";
+  const feeCents = cancelFeeDoc ? Math.round(Number(cancelFeeDoc.amount || 0) * 100) : 0;
+  const feeBase = Math.round(feeCents / 1.25);
+  Object.assign(tokens, {
+    STORNO_INVOICE_NUMBER: ticketDoc?.invoiceNumber || "",
+    ORIGINAL_INVOICE_NUMBER: cancelledNumber(ticketDoc || invoiceDoc),
+    CANCEL_FEE_INVOICE_NUMBER: cancelFeeDoc?.invoiceNumber || "",
+    CANCEL_FEE_AMOUNT: money(feeCents),
+    CANCEL_FEE_BASE: money(feeBase),
+    CANCEL_FEE_VAT: money(feeCents - feeBase),
+    REFUND_INVOICE_NUMBER: invoiceDoc?.invoiceNumber || "",
+  });
+
   let html = template();
   if (!terms) html = stripDataBlock(html, "cancellation_terms");
   if (!withheldCents) html = stripDataBlock(html, "withheld");
   if (!voucherCents) html = stripDataBlock(html, "voucher_return");
-  html = stripDataBlock(html, "attachments"); // phase 5
+  if (!docs.length) html = stripDataBlock(html, "attachments");
+  if (!ticketDoc) html = stripDataBlock(html, "att_ticket_storno");
+  if (!cancelFeeDoc) html = stripDataBlock(html, "att_cancel_fee");
+  if (!invoiceDoc) html = stripDataBlock(html, "att_invoice");
 
   // Copy first (it holds tokens of its own), then the escaped values.
   html = fillRawTokens(html, {
@@ -122,11 +146,48 @@ function buildRefundEmailView({ attempt, reverse, original, ctx }) {
     LBL_VOUCHER_RETURN: r.voucherReturn,
     BANK_NOTE: r.bankNote,
     LBL_ATTACHMENTS: r.attachments,
+    ATT_TICKET_TITLE: ticketDoc?.kind === "ticket_correction" ? r.attTicketCorrection : r.attTicketStorno,
+    ATT_TICKET_TEXT: ticketDoc?.kind === "ticket_correction" ? r.attTicketCorrectionText : r.attTicketText,
+    ATT_CANCEL_FEE_TITLE: r.attCancelFee,
+    ATT_CANCEL_FEE_TEXT: r.attCancelFeeText,
+    ATT_INVOICE_TITLE: invoiceDoc?.invoiceRole === "correction" ? r.attSubscriptionCorrection : r.attSubscriptionStorno,
+    ATT_INVOICE_TEXT: r.attInvoiceText,
     OPEN_IN_APP: r.openInApp,
     FOOTER_HTML: r.footerHtml,
   });
   html = fillEscapedTokens(html, tokens);
   return { html, subject: r.subject(tokens.REFUND_ID), locale, tokens };
+}
+
+/** Fiscalized Billko documents only: one without a fiscal number is an incident (§11.7), not an attachment. */
+function attachableDocuments(documents) {
+  return (documents || []).filter((d) => d && d.invoiceNumber && ["fiscalized", "refunded"].includes(d.status));
+}
+
+/** The Billko documents of a reverse row and the numbers of the invoices they cancel. */
+async function loadRefundDocuments(reverseEntryId) {
+  const { refundDocumentsOf } = require("../../fiscalDocuments/jobs/refundDocuments");
+  const documents = await refundDocumentsOf(reverseEntryId);
+  const ids = documents.map((d) => d.cancelsInvoiceId).filter(Boolean);
+  const originalInvoiceNumbers = {};
+  if (ids.length) {
+    const BillkoInvoice = require("../../fiscalDocuments/models/BillkoInvoice.model");
+    for (const o of await BillkoInvoice.find({ _id: { $in: ids } }).select("invoiceNumber").lean()) {
+      originalInvoiceNumbers[String(o._id)] = o.invoiceNumber || "";
+    }
+  }
+  return { documents, originalInvoiceNumbers };
+}
+
+/** PDF attachments of the refund's Billko documents, in the guest's language. */
+async function documentAttachments(documents, locale) {
+  const { fetchInvoicePdf, buildInvoicePdfAttachment } = require("../../fiscalDocuments/invoice/pdf");
+  const out = [];
+  for (const doc of attachableDocuments(documents)) {
+    const pdf = await fetchInvoicePdf(doc, { locale });
+    out.push(buildInvoicePdfAttachment({ buffer: pdf.buffer, fileName: pdf.fileName, invoiceNumber: doc.invoiceNumber }));
+  }
+  return out;
 }
 
 /**
@@ -145,20 +206,15 @@ async function sendRefundEmail({ attempt, original, ctx }) {
   if (!reverse) return { sent: false, skipped: "already_sent" };
 
   try {
-    const { html, subject } = buildRefundEmailView({ attempt, reverse, original, ctx });
-    const { sendEmailViaMailgun } = require("../../../helperUtils/emailUtil");
-    const inline = [];
-    const logo = logoInlineAttachment();
-    if (logo && String(resolveLogoSrc({ forEmail: true })).startsWith("cid:")) inline.push(logo);
-    const result = await sendEmailViaMailgun(to, subject, html, {
-      fromEmail: resolveMailFrom(),
-      replyTo: resolvePleisSupportEmail(),
-      attachments: [],
-      inline,
-      variables: { refundNumber: reverse.refund?.number || "" },
-    });
-    if (!result?.success) throw new Error(result?.message || "mailgun_send_failed");
-    return { sent: true, to };
+    const docCtx = { ...ctx, ...(await loadRefundDocuments(reverse._id)) };
+    const { html, subject, locale } = buildRefundEmailView({ attempt, reverse, original, ctx: docCtx });
+    const attachments = await documentAttachments(docCtx.documents, locale);
+    const messageId = await deliver({ to, html, subject, refundNumber: reverse.refund?.number, attachments });
+    await PaymentLedgerEntry.updateOne(
+      { _id: reverse._id },
+      { $set: { "refund.emailTo": to, "refund.emailMessageId": messageId, "refund.emailDeliveryStatus": "sent" } },
+    );
+    return { sent: true, to, messageId, attachments: attachments.map((a) => a.filename) };
   } catch (err) {
     // Release the claim so the resend action (phase 4) can try again.
     await PaymentLedgerEntry.updateOne({ _id: reverse._id }, { $set: { "refund.emailSentAt": null } });
@@ -166,4 +222,77 @@ async function sendRefundEmail({ attempt, original, ctx }) {
   }
 }
 
-module.exports = { buildRefundEmailView, sendRefundEmail };
+function mailgunMessageId(result) {
+  const id = result?.data?.id || result?.data?.messageId || null;
+  return id ? String(id).trim().replace(/^<|>$/g, "") : null;
+}
+
+async function deliver({ to, html, subject, refundNumber, attachments = [] }) {
+  const { sendEmailViaMailgun } = require("../../../helperUtils/emailUtil");
+  const inline = [];
+  const logo = logoInlineAttachment();
+  if (logo && String(resolveLogoSrc({ forEmail: true })).startsWith("cid:")) inline.push(logo);
+  const result = await sendEmailViaMailgun(to, subject, html, {
+    fromEmail: resolveMailFrom(),
+    replyTo: resolvePleisSupportEmail(),
+    attachments,
+    inline,
+    variables: { refundNumber: refundNumber || "" },
+  });
+  if (!result?.success) throw new Error(result?.message || result?.error?.message || "mailgun_send_failed");
+  return mailgunMessageId(result);
+}
+
+const RESEND_COOLDOWN_MS = 60 * 1000;
+
+/**
+ * Explicit resend of the refund email of one reverse row, from the admin panel
+ * or the app (Monri v1.9 §6.6, Billko §8.6). Logged on the reverse row and in
+ * the document audit log. refund.emailSentAt keeps the first send; when the
+ * first send never went out, this is the first send.
+ */
+async function resendRefundEmail(reverseEntryId, { actorId = null, actorRole = null, channel = null } = {}) {
+  const RefundAttempt = require("./RefundAttempt.model");
+  const reverse = await PaymentLedgerEntry.findById(reverseEntryId).lean();
+  if (!reverse?.refund || reverse.status !== "completed") {
+    throw Object.assign(new Error("refund_not_found"), { statusCode: 404 });
+  }
+  if (reverse.refund.channel === "chargeback") {
+    throw Object.assign(new Error("chargeback_has_no_refund_email"), { statusCode: 400 });
+  }
+  const last = (reverse.refund.emailResends || []).filter((r) => r.ok).slice(-1)[0];
+  if (last && Date.now() - new Date(last.at).getTime() < RESEND_COOLDOWN_MS) {
+    throw Object.assign(new Error("resend_too_soon"), { statusCode: 429 });
+  }
+  const attempt = await RefundAttempt.findOne({ reverseEntryId: reverse._id, status: "approved" }).lean();
+  const original = attempt ? await PaymentLedgerEntry.findById(attempt.originalEntryId).lean() : null;
+  if (!attempt || !original) throw Object.assign(new Error("refund_attempt_not_found"), { statusCode: 404 });
+
+  const { emailContext } = require("./refundSideEffects");
+  const ctx = await emailContext(attempt, original, attempt.sideEffects?.record || null);
+
+  if (!reverse.refund.emailSentAt) {
+    const res = await sendRefundEmail({ attempt, original, ctx });
+    const entry = { at: new Date(), actorId, actorRole, channel, to: res.to || null, messageId: res.messageId || null, deliveryStatus: res.sent ? "sent" : null, ok: Boolean(res.sent), error: res.error || res.skipped || null };
+    await PaymentLedgerEntry.updateOne({ _id: reverse._id }, { $push: { "refund.emailResends": entry } });
+    return { firstSend: true, resend: entry };
+  }
+
+  const to = reverse.refund.emailTo || ctx.confirmation?.customerEmail || ctx.customer?.email;
+  const entry = { at: new Date(), actorId, actorRole, channel, to: to || null, messageId: null, deliveryStatus: null, ok: false, error: null };
+  try {
+    if (!to) throw new Error("no_recipient");
+    const docCtx = { ...ctx, ...(await loadRefundDocuments(reverse._id)) };
+    const { html, subject, locale } = buildRefundEmailView({ attempt, reverse, original, ctx: docCtx });
+    const attachments = await documentAttachments(docCtx.documents, locale);
+    entry.messageId = await deliver({ to, html, subject, refundNumber: reverse.refund.number, attachments });
+    entry.ok = true;
+    entry.deliveryStatus = "sent";
+  } catch (err) {
+    entry.error = err.message;
+  }
+  await PaymentLedgerEntry.updateOne({ _id: reverse._id }, { $push: { "refund.emailResends": entry } });
+  return { firstSend: false, resend: entry };
+}
+
+module.exports = { buildRefundEmailView, sendRefundEmail, resendRefundEmail, mailgunMessageId, loadRefundDocuments, documentAttachments };

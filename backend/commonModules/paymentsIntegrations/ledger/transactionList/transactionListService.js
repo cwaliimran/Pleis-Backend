@@ -64,9 +64,10 @@ const SA_ONLY_INVOICE_KINDS = new Set(["service_fee", "cancel_fee"]);
 const INVOICE_ROLE_KINDS = {
   ticketing_service_fee: ["service_fee"],
   ticketing_tickets: ["tickets", "ticket"],
-  subscription: ["subscription"],
+  subscription: ["subscription", "subscription_refund"],
   commission: ["commission"],
-  refund_storno: ["refund_storno", "storno"],
+  // Phase 5: ticket storno / correction are the refund documents of a ticket invoice.
+  refund_storno: ["refund_storno", "storno", "ticket_storno", "ticket_correction", "subscription_refund"],
   cancel_fee: ["cancel_fee"],
 };
 
@@ -576,11 +577,16 @@ function documentsOf(entry, ctx, isSuperAdmin) {
           ? "Service fee invoice"
           : inv.kind === "cancel_fee"
             ? "Cancel fee invoice"
-            : inv.kind === "refund_storno"
+            : inv.kind === "refund_storno" || inv.kind === "ticket_storno"
               ? "Storno invoice"
-              : "Invoice";
+              : inv.kind === "ticket_correction"
+                ? "Correction invoice"
+                : inv.kind === "subscription_refund"
+                  ? "Subscription refund invoice"
+                  : "Invoice";
+    const isRefundDoc = ["refund_storno", "ticket_storno", "ticket_correction", "subscription_refund"].includes(inv.kind);
     docs.push({
-      code: inv.kind === "commission" ? "ERACUN" : inv.kind === "refund_storno" ? "STORNO" : "INV",
+      code: inv.kind === "commission" ? "ERACUN" : isRefundDoc ? "STORNO" : "INV",
       label: [label, inv.invoiceNumber].filter(Boolean).join(" "),
       subtitle: inv.invoiceNumber || inv.status,
       number: inv.invoiceNumber || null,

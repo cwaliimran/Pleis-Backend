@@ -13,6 +13,7 @@ const {
   refundInvoice,
   isBillkoStornoEnabled,
   isBillkoFiscalizeEnabled,
+  classifyBillkoError,
 } = require("../../paymentsIntegrations/billko/billkoClient");
 const {
   stripPdfPayload,
@@ -67,7 +68,13 @@ function failUnrecoverable(error) {
     error?.message === "billko_unknown_tax_rate" ||
     error?.message === "billko_unknown_tax_rate_label" ||
     error?.message === "billko_organizer_missing" ||
-    error?.message === "billko_account_required"
+    error?.message === "billko_account_required" ||
+    // §9.1: an organizer without a valid OIB is blocked, not retried.
+    error?.message === "billko_buyer_oib_invalid" ||
+    error?.message === "subscription_invoice_empty" ||
+    // §13.1: a wrong payload is fixed first, never retried blindly.
+    ["unknown_product", "invalid_payload"].includes(classifyBillkoError(error).class) &&
+      Boolean(error?.billkoError)
   ) {
     const unrecoverable = new UnrecoverableError(error.message);
     unrecoverable.code = error.code;
@@ -124,6 +131,7 @@ async function ensureInvoice({
   companyOrganizer,
   user,
   uniqueCodePrefix,
+  extra = {},
 }) {
   const existing = await BillkoInvoice.findOne({ orderNumber, kind });
   if (existing?.billkoId) {
@@ -162,7 +170,10 @@ async function ensureInvoice({
   }
   const prefixes = [].concat(uniqueCodePrefix || []).filter(Boolean);
   const matched = (remote || []).find((invoice) => {
-    const products = invoice.products || invoice.result?.products || [];
+    // GET /invoices?orderNumber= nests the lines under invoiceProducts (seen on the
+    // test host, 8 Dec 2026); without it this lookup never matched and a retry
+    // after a lost response would have issued a second fiscal invoice.
+    const products = invoice.products || invoice.invoiceProducts || invoice.InvoiceProducts || invoice.result?.products || [];
     return products.some((product) => {
       const code = String(product.uniqueCode || "");
       if (!prefixes.length) return Boolean(code);
@@ -185,6 +196,7 @@ async function ensureInvoice({
           user,
           amount: payload.payment?.[0]?.amount || 0,
           taxRateLabels: (payload.products || []).map((p) => p.taxRateLabels?.[0]).filter(Boolean),
+          ...extra,
           ...persistInvoiceFields(matched, payload),
         },
       },
@@ -215,6 +227,7 @@ async function ensureInvoice({
         user,
         amount: payload.payment?.[0]?.amount || 0,
         taxRateLabels: (payload.products || []).map((p) => p.taxRateLabels?.[0]).filter(Boolean),
+        ...extra,
         ...persistInvoiceFields(result, payload),
       },
     },
@@ -300,6 +313,10 @@ async function issueTicketingInvoices(orderId) {
     ? await getOrganizerSeller(order.companyOrganizer, organization)
     : await getOrganizerParty(order.companyOrganizer, organization);
   const ticketLines = groupTicketLines(bookings);
+  // A ticket refunded before the invoice was issued (technical error) is not sold:
+  // it stays off the ticket invoice. The service fee is never refunded, so its
+  // invoice keeps every ticket (Billko §4.5).
+  const soldTicketLines = groupTicketLines(bookings.filter((b) => !b.refund?.attemptId));
   const orderNumber = String(order._id);
   const feeTotal = toGross(order.orderPricing?.taxAmount || 0);
 
@@ -354,7 +371,7 @@ async function issueTicketingInvoices(orderId) {
     // whole ticket invoice (and our PDF reads {{INVOICE_NOTE}}).
     const organizerAttributionNote = buildOrganizerAttributionNote(seller);
     const ticketProducts = buildTicketProducts(
-      ticketLines,
+      soldTicketLines,
       organizerAttributionNote,
     );
     const ticketPayload = buildCreateInvoicePayload({
@@ -364,7 +381,7 @@ async function issueTicketingInvoices(orderId) {
       billingInformation,
       note: organizerAttributionNote,
     });
-    invoices.push(
+    if (ticketProducts.length) invoices.push(
       await ensureInvoice({
         kind: "tickets",
         seller: "organizer",
@@ -877,6 +894,34 @@ async function issueReservationConfirmation(reservationId) {
   return { invoices: [], confirmation };
 }
 
+/**
+ * Period, module list prices and (upgrade) added modules for the subscription
+ * invoice (Billko §9.2). The payment is applied before the invoice job runs, so
+ * the company subscription already holds the paid period.
+ */
+async function subscriptionInvoiceContext(tx) {
+  const sp = tx.subscriptionPayment;
+  if (!sp?.companyId) return {};
+  const CompanySubscription = require("../../subscriptions/company/CompanySubscription.model");
+  const SubscriptionChangeLog = require("../../subscriptions/company/SubscriptionChangeLog.model");
+  const { loadPlatformDefaults } = require("../../subscriptions/company/platformDefaults");
+  const [sub, defaults, change] = await Promise.all([
+    CompanySubscription.findOne({ companyId: sp.companyId }).select("currentPeriodStart nextDueAt lastPaidAt px").lean(),
+    loadPlatformDefaults().catch(() => null),
+    SubscriptionChangeLog.findOne({ orderNumber: tx.orderNumber }).select("before after").lean(),
+  ]);
+  const prices = { ...(defaults?.prices || {}) };
+  for (const [m, v] of Object.entries(sub?.px || {})) if (v !== null && v !== undefined && v !== "") prices[m] = Number(v);
+  const paidAt = sub?.lastPaidAt || tx.updatedAt || new Date();
+  const period =
+    sp.kind === "upgrade"
+      ? { start: paidAt, end: sub?.nextDueAt || null }
+      : { start: sub?.currentPeriodStart || paidAt, end: sub?.nextDueAt || null };
+  const before = change?.before?.modules || [];
+  const addedModules = (sp.plan?.modules || []).filter((m) => !before.includes(m));
+  return { period, prices, addedModules };
+}
+
 async function issueSubscriptionInvoice(transactionId) {
   const tx = await MonriTransaction.findOne({
     $or: [
@@ -912,11 +957,18 @@ async function issueSubscriptionInvoice(transactionId) {
     .select("basicInfo location")
     .lean();
 
-  const payload = buildSubscriptionInvoicePayload({
-    transaction: tx,
-    user,
-    organization,
-  });
+  const context = await subscriptionInvoiceContext(tx);
+  let payload;
+  try {
+    payload = buildSubscriptionInvoicePayload({
+      transaction: tx,
+      user,
+      organization,
+      ...context,
+    });
+  } catch (error) {
+    failUnrecoverable(error);
+  }
 
   return ensureInvoice({
     kind: "subscription",
@@ -964,8 +1016,10 @@ function productsForPartialStorno(invoice, refundAmount) {
 }
 
 /**
- * Ticket invoice storno after a Monri refund.
- * - Service fee invoices are kept by default (Billko §4.5 / product rule).
+ * LEGACY ticket invoice storno, used only by the old /monri refund endpoint.
+ * Refunds through the refund engine (phase 2) issue their storno / correction in
+ * refundDocuments.js, keyed on the reverse row (Billko §13.2).
+ * - The service fee invoice is never cancelled (Billko §4.5).
  * - Full ticket amount → POST /invoices/refund.
  * - Partial → createInvoice transactionType 1 + referentDocumentNumber/DT.
  * Live Billko calls only when BILLKO_STORNO_ENABLED=true (and execute !== false).
@@ -1012,10 +1066,10 @@ async function stornoTicketingInvoices(
 
   const results = [];
   for (const invoice of invoices) {
-    const seller =
-      invoice.seller === "pleis"
-        ? { apiKey: getPleisBillkoApiKey() }
-        : await getOrganizerSeller(invoice.companyOrganizer);
+    // Ticket invoices only, always under the organizer key: the service fee
+    // invoice (Pleis key) is never cancelled (Billko §4.5, §12).
+    if (invoice.kind !== "tickets" || invoice.seller !== "organizer") continue;
+    const seller = await getOrganizerSeller(invoice.companyOrganizer);
     const full = isFullTicketRefund(refundAmount, invoice.amount);
 
     if (full) {
@@ -1115,7 +1169,21 @@ async function stornoTicketingInvoices(
   };
 }
 
+/** Runs one document job and records transactions.document_status (phase 4). */
 async function handleSuccessfulPayment(job) {
+  const { recordJobOutcome } = require("../documentStatus");
+  let result;
+  try {
+    result = await runDocumentJob(job);
+  } catch (error) {
+    await recordJobOutcome(job, null, error);
+    throw error;
+  }
+  await recordJobOutcome(job, result, null);
+  return result;
+}
+
+async function runDocumentJob(job) {
   const { kind, orderId } = job || {};
   if (!kind || !orderId) {
     throw new UnrecoverableError("fiscal_document_job_invalid");
@@ -1171,6 +1239,12 @@ async function applyBillkoCallback(payload) {
 }
 
 module.exports = {
+  ensureInvoice,
+  failUnrecoverable,
+  persistInvoiceFields,
+  groupTicketLines,
+  profileNameForUser,
+  productsForPartialStorno,
   handleSuccessfulPayment,
   issueTicketingInvoices,
   issueOrderingConfirmation,

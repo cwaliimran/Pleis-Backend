@@ -47,6 +47,10 @@ module.exports = {
     htmlLang: "en",
     title: "Invoice",
     titleSecondary: "Račun",
+    titleStorno: "Invoice cancellation",
+    titleStornoSecondary: "Storno računa",
+    titleCorrection: "Invoice correction",
+    titleCorrectionSecondary: "Ispravak računa",
     pageWord: "page",
     details: "Invoice details",
     invoiceNumber: "Invoice number",
@@ -116,6 +120,10 @@ module.exports = {
     coveringHtml:
       "The payment confirmation is attached, and it is always available in the app under\n              <strong>Wallet → Transaction history</strong>.<br><br>\n              Need help? Write to us at",
     cancellationTitle: "Payment cancellation",
+    // Cancellation confirmation (Billko §5.4): what the refund covered.
+    refundedItems: "Refunded items",
+    refundedAmount: "Refunded amount",
+    totalRefunded: "Total refunded",
   },
   refundEmail: {
     docTitle: "Refund decision",
@@ -136,6 +144,16 @@ module.exports = {
     voucherReturn: "Of which returned to voucher",
     bankNote: "When the amount shows on your account depends on the bank that issued your card.",
     attachments: "Attached documents",
+    attTicketStorno: "Ticket invoice cancellation",
+    attTicketCorrection: "Ticket invoice correction",
+    attTicketText: "Cancels ticket invoice {{ORIGINAL_INVOICE_NUMBER}}. The service fee is not refunded, so its invoice stays.",
+    attTicketCorrectionText: "Corrects ticket invoice {{ORIGINAL_INVOICE_NUMBER}} for the refunded tickets. The service fee is not refunded, so its invoice stays.",
+    attCancelFee: "Cancellation fee invoice",
+    attCancelFeeText:
+      "{{CURRENCY}} {{CANCEL_FEE_AMOUNT}}, of which net {{CURRENCY}} {{CANCEL_FEE_BASE}} and VAT 25 % {{CURRENCY}} {{CANCEL_FEE_VAT}}. The fee was kept from the refund of the prepayment.",
+    attSubscriptionStorno: "Subscription invoice cancellation",
+    attSubscriptionCorrection: "Subscription invoice correction",
+    attInvoiceText: "Refers to invoice {{ORIGINAL_INVOICE_NUMBER}}.",
     openInApp: "Open in the app",
     footerHtml:
       "The refund is always visible in the app under\n              <strong>Wallet → Transaction history</strong>.<br><br>\n              Need help? Write to us at <a href=\"mailto:{{SUPPORT_EMAIL}}\" style=\"color:#5B6270;\">{{SUPPORT_EMAIL}}</a>.",

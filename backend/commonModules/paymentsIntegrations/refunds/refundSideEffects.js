@@ -309,22 +309,58 @@ async function reverseLoyalty(attempt, original) {
 /* ------------------------------------------------------- confirmation */
 
 /** The original confirmation is cancelled once the purchase is fully refunded (partials: phase 4). */
+/**
+ * Cancellation confirmation of this refund (Billko §5.4, Monri v1.9 §6.6, #37):
+ * one per reverse row, naming the refunded items (item refund) or the amount;
+ * the original goes CANCELLED only on the refund that closes it. Not emailed.
+ * Ticketing has no payment confirmation: its storno is a Billko document (phase 5).
+ */
 async function cancelConfirmation(attempt, ctx) {
-  if (!attempt.amounts?.closes) return { skipped: "partial_phase_4" };
   const PaymentConfirmation = require("../../fiscalDocuments/models/PaymentConfirmation.model");
   const { issueCancellationConfirmation } = require("../../fiscalDocuments/confirmation/generator");
+  const { markEntryDocumentStatus } = require("../../fiscalDocuments/documentStatus");
   const original = await PaymentConfirmation.findOne({
     orderId: attempt.orderId,
     $or: [{ cancelsConfirmationId: null }, { cancelsConfirmationId: { $exists: false } }],
   });
   if (!original) return { skipped: "no_confirmation" };
+
+  const a = attempt.amounts || {};
+  // What went back to the guest: card + the voucher part (as the refund email shows).
+  const voucherCents = Number(ctx.voucherReturnedCents ?? a.voucherReleasedCents ?? 0);
+  const amountCents = Number(a.guestGetsCents || 0) + voucherCents;
+  const copy = require("../../fiscalDocuments/locales").getCopy(original.locale);
+  const amountLine = [
+    { name: copy.confirmation.refundedAmount, quantity: 1, unitPrice: amountCents / 100, amount: amountCents / 100, vatPercent: null },
+  ];
+  let items = amountLine;
+  if (attempt.module === "ORDERING" && attempt.mode === "items" && attempt.items?.length) {
+    items = attempt.items.map((i) => {
+      const qty = Number(i.quantity) || 1;
+      const total = Number(i.amountCents || 0) / 100;
+      return { name: i.title || "", quantity: qty, unitPrice: Math.round((total / qty) * 100) / 100, amount: total, vatPercent: null };
+    });
+    const itemsCents = attempt.items.reduce((sum, i) => sum + Number(i.amountCents || 0), 0);
+    // The tip / processing fee part of the refund, so the lines add up to the amount refunded.
+    if (amountCents !== itemsCents) {
+      const rest = (amountCents - itemsCents) / 100;
+      items.push({ name: copy.confirmation.refundedAmount, quantity: 1, unitPrice: rest, amount: rest, vatPercent: null });
+    }
+  } else if (attempt.module === "ORDERING" && attempt.mode === "full" && amountCents === Number(original.amountCents)) {
+    items = original.items || amountLine;
+  }
+
   const cancel = await issueCancellationConfirmation(original, {
-    transactionId: attempt.monri?.refundId || undefined,
+    reverseEntryId: attempt.reverseEntryId,
+    refundNumber: attempt.refundNumber || null,
+    amountCents,
+    items,
+    closes: Boolean(a.closes),
     organizerLegalName: ctx.organizerLegalName,
     organizerVenueName: ctx.organizerVenueName,
-    skipEmail: true,
   });
-  return { confirmationNumber: cancel?.confirmationNumber || null };
+  await markEntryDocumentStatus(attempt.reverseEntryId, "GENERATED");
+  return { confirmationNumber: cancel?.confirmationNumber || null, closes: Boolean(a.closes) };
 }
 
 /* ------------------------------------------------------ notifications */
@@ -400,13 +436,35 @@ async function emailContext(attempt, original, recordResult) {
   };
 }
 
+/* ------------------------------------------------------------ billko wait */
+
+const BILLKO_MAX_TRIES = 6;
+const BILLKO_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * True while the refund email should wait for a failed Billko document: fewer
+ * than BILLKO_MAX_TRIES failures and less than a day since approval. Marks the
+ * attempt `sideEffects.emailWaitingSince` so the document sweeper picks it up.
+ */
+async function waitForBillko(attempt) {
+  const fresh = await RefundAttempt.findById(attempt._id).select("sideEffects approvedAt").lean();
+  if (fresh?.sideEffects?.billko || fresh?.sideEffects?.email) return false;
+  const tries = (fresh?.sideEffects?.errors || []).filter((e) => e.name === "billko").length;
+  const age = Date.now() - new Date(fresh?.approvedAt || attempt.approvedAt || Date.now()).getTime();
+  if (tries >= BILLKO_MAX_TRIES || age >= BILLKO_MAX_WAIT_MS) return false;
+  await RefundAttempt.updateOne(
+    { _id: attempt._id, "sideEffects.emailWaitingSince": { $exists: false } },
+    { $set: { "sideEffects.emailWaitingSince": new Date() } },
+  );
+  return true;
+}
+
 /* ---------------------------------------------------------------- run */
 
 async function runSideEffects(attemptOrId) {
-  const attempt =
-    typeof attemptOrId === "object" && attemptOrId?._id
-      ? attemptOrId
-      : await RefundAttempt.findById(attemptOrId).lean();
+  // An ObjectId has an `_id` getter returning itself: only a document counts as an attempt.
+  const isDoc = typeof attemptOrId === "object" && attemptOrId?._id && !(attemptOrId instanceof mongoose.Types.ObjectId);
+  const attempt = isDoc ? attemptOrId : await RefundAttempt.findById(attemptOrId).lean();
   if (!attempt || attempt.status !== "approved") return null;
   const original = await PaymentLedgerEntry.findById(attempt.originalEntryId).lean();
   if (!original) return null;
@@ -431,8 +489,16 @@ async function runSideEffects(attemptOrId) {
   await once(attempt, "loyalty", () => reverseLoyalty(attempt, original));
   const ctx = await emailContext(attempt, original, record);
   await once(attempt, "confirmation", () => cancelConfirmation(attempt, ctx));
+  // Phase 5: ticket storno / correction, cancel fee invoice, subscription refund invoice.
+  const billko = await once(attempt, "billko", () => {
+    const { issueRefundDocument } = require("../../fiscalDocuments/jobs/refundDocuments");
+    return issueRefundDocument(attempt, original);
+  });
   // A chargeback was decided by the guest's bank: no push and no refund email from Pleis.
   if (attempt.channel === "chargeback") return RefundAttempt.findById(attempt._id).select("sideEffects").lean();
+  // The refund email carries the Billko document (§4.5, §9.7): a Billko failure delays
+  // it; the document sweeper retries both. Past the wait it goes without the attachment.
+  if (!billko && (await waitForBillko(attempt))) return RefundAttempt.findById(attempt._id).select("sideEffects").lean();
   await once(attempt, "notify", () => notify(attempt));
   await once(attempt, "email", async () => {
     const { sendRefundEmail } = require("./refundEmail");
@@ -443,4 +509,4 @@ async function runSideEffects(attemptOrId) {
   return RefundAttempt.findById(attempt._id).select("sideEffects").lean();
 }
 
-module.exports = { runSideEffects, reverseLoyalty };
+module.exports = { runSideEffects, reverseLoyalty, emailContext, cancelConfirmation };
