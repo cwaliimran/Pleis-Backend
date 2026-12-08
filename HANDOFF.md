@@ -1,57 +1,46 @@
-# HANDOFF — M1 Defects / M2 Beta P1 Payments (Monri): #23, #24, #25, #65, #66, #67, #89
+# HANDOFF — Money flows v3, Phases 4 and 5 built locally (fiscal documents, refund email, Billko); Phase 6 (payouts) next
 
-Written 12 Nov 2026 at the end of a long session. Read `/Users/ali/Documents/GitHub/Pleis/PLEIS-WORKSPACE.md` first, then the Requirement Set v13.8 entries: `grep -n "^#2[345] \|^#6[567] \|^#89 " tmp/v3/mds/Pleis_Requirement_Set_v13_8_27102026.md`. Monri spec: `tmp/v3/mds/Pleis_Monri_Integration_v1_4.md` §3 (flow, rules) and §4 (method matrix).
+Written 8 Dec 2026. The workspace guide `/Users/ali/Documents/GitHub/Pleis/PLEIS-WORKSPACE.md` (loaded with every chat) holds the permanent rules, the local setup, the test accounts and the checks to run. Read it first, then this file, then the plan.
 
 ## 1. Current goal
 
-Finish the seven payment items the user pasted:
+Phase 4 of the money-flows plan: `tmp/v3/refundUpdate/plan/04-fiscal-documents-and-refund-email.md`.
+Specs (Markdown in `tmp/v3/refundUpdate/plan/specs/`): Billko v3.5 §1.5, §5, §5.4, §8 (§8.6 refund email), §10.1, §10.3, §13; Monri v1.9 §6.6; Logging Schema v17 (`payment_confirmation_log`, `document_status`, `refund_number`, `refund_email_sent_at`). Requirement Set v13.13: P3 #5, #36, #37, #63, #64, #70, #71, #72, #73; P14 #6.
 
-| # | Item | Status |
-|---|---|---|
-| 25 | Webhook-driven success gate; daily reconciliation | **Done** (backend) |
-| 89 | On-site payment, Mark as Paid / Unpaid only off-app | **Done** (backend, admin panel, staff app rules) |
-| 67 | Checkout billing data, person / company + OIB, save to profile | **Done** (backend + guest app form). Not yet run on the emulator |
-| 24 | Payment settings: in-app + Off App Payment Options | Mostly done earlier (#68). **Check** the admin settings screen greys out Pay now while In-app is off |
-| 66 | Payment method selector on place order | Done earlier (#68). **Check** the app clears a selection the venue switched off |
-| 23 (part) / 65 | Aircash and KEKS Pay; checkout with all methods in the app | **Not started** — see next steps |
+## 2. Done (all local, all uncommitted)
 
-## 2. Completed work this session (all uncommitted)
+- **Phase 1** ledger v17 + transaction list (`01-…md` §8).
+- **Phase 2** refunds (`02-refunds.md` §9): engine `backend/commonModules/paymentsIntegrations/refunds/` (refundEngine, refundSideEffects, refundEmail, refundRoutes, refundContext, refundItems, eventCancel, reservationCancel, lateCapture, mismatchedCapture), admin refund dialog + chargeback in `Pleis-Admin-Panel/sections/transactions/transaction-history-v2/`, reservation / event / order dialogs, staff + guest app states. Open items: `09-pending-by-phase.md` § Phase 2.
+- **Phase 3** subscriptions (`03-subscriptions.md` §8): `backend/commonModules/subscriptions/company/` (record, pricing, payments with Monri web return, billing job, PSA, contract PDF), admin `sections/subscription/v35/`. 86/86 in `backend/scripts/verifySubscriptionFlows.js`. Old subscription code deleted (user-confirmed paths).
+- Also: unpaid orders close at the venue's closing time (`menuItemsAndOrders/unpaidOrderClosingService.js`); ticketing service fee per Company `(rate × price + fixed) × (1 + VAT)` with `POST /app/ticketing-bookings/quote` used by the guest checkout.
+- Rules not shown in the UI: `backend/commonModules/paymentsIntegrations/refunds/REFUND_RULES_REFERENCE.txt`.
 
-### #89 — Mark as Paid / Mark as Unpaid only where the venue collects the money
-- `backend/commonModules/menuItemsAndOrders/orderLifecycle.js`: `assertPaymentTransition(order, next, {paymentMethod})` throws 409 `payment_status_set_by_monri` for card / applePay / googlePay. `resolveStaffNextActions` omits mark_paid / mark_unpaid for Pleis methods (Cancel stays).
-- `backend/commonModules/menuItemsAndOrders/Orders.js`: new `manualPaymentStatus {action, paymentMethod, paymentMethodLabel, at, by, byName, byRole, via}`.
-- `backend/admin/inAppOrdering/ordermanagement/inAppOrderingService.js`: the payment-method block now runs BEFORE the payment-status block, accepts only an enabled off-app method (`OFF_APP_METHODS` + `enabledMethodsFor(getSetttings)`), and the order is saved before `menuOrderFinalizerService` so the ledger row gets the new type. Mark as Paid / Unpaid writes `manualPaymentStatus`.
-- Controllers pass `byName` / `byRole` / `via` (admin + staff). The staff app's PUT `/app/staff/in-app-ordering/:id` uses this same admin service.
-- Admin panel `sections/app-ordering/order-management-v2/constants.ts`: `MARK_AS_PAID_PAYMENT_TYPES = ['cash','cardTerminal','other']` (was `['card','cash']`, card = Monri); Mark as Unpaid checks the type too.
-- Staff app `src/pages/ordering/OrderingV2/enums.js` (CARD removed) and `orderActions.js` (unpaid checks type).
-- Tested: card order → both actions refused, unchanged; switched-off method refused; cash Mark as Paid → `manualPaymentStatus` recorded, ledger row offapp / EXCLUDED. Test clone + its side effects removed (wallet points and global streak restored).
-
-### #67 — billing data
-- `backend/app/userBillingInformation/userBillingInformationController.js`: `normalizeBillingParty` — type person/company (or 1/2); company needs `companyName` + valid OIB (`isValidOib`, mod-11). Create and update. Update now checks ownership (another user's id → not found).
-- `...Service.js`: allowed fields + `type`, `companyName`, `personalIdentificationNumber`, `phone`; owner check.
-- Locales en/es: `billing_type_invalid`, `billing_company_name_required`, `billing_oib_invalid`.
-- Guest app `src/components/checkout/BillingAddressForm.js`: name required (was "optional", the backend already required it and saves failed silently), "Buying as a company" checkbox → Company name + OIB fields with Yup validation; `src/utils/checkout/billingUtils.js`: `isValidOib` (verified identical to the backend on 20,000 numbers), payload `type` / `companyName` / `personalIdentificationNumber`. Locales en/hr added. "Save for future purchases" already existed (unticked → status `deleted`, kept off the profile list).
-- Documents already use the checkout email first (`documentService.js`, `invoice/pdf.js`); Billko type 1/2 mapping already in `billkoInvoiceBuilder.buildBillingInformation`.
-
-### #25 — success gate + daily reconciliation
-- New `backend/commonModules/paymentsIntegrations/monri/monriCaptureCheck.js` (`confirmMonriCapture(orderNumber, {persist})`), moved out of `monriWebhookController.js` (which now imports it).
-- `monriController.handleSuccess` (the success redirect = client returning) now runs the server-side status query before fulfilling; unconfirmed → 200 "Payment pending", `orderFulfilled:false`, left for the callback / 15-min reconcile. Tested with a correctly signed redirect for an unknown payment → pending, nothing issued.
-- New `ledger/documentReconciliationService.js` + `DocumentReconciliationReport.model.js`: DOCUMENT_WITHOUT_CAPTURE (confirmations + guest-payment Billko invoices) and CAPTURE_WITHOUT_DOCUMENT (pleis track, older than 6 h). Cron 03:30 daily in `backend/config/cron/index.js`. Manual run: `NODE_ENV=prodtest node backend/scripts/runDocumentReconciliation.js`.
-- Local result: 0 documents without capture, 6 captures without a document (expected locally: Billko not configured). Planted test confirmation was detected, then removed.
-- Audit: ordering / reservation confirmations are queued only when paid; reservation voucher issued only in the finalizer's paid branch; ticket invoices from the finalizer.
+What Phase 4 builds on (already there): `refundEmail.js` sends "Odluka o povratu sredstava" once per reverse row (`refund.emailSentAt` claim); `refundSideEffects.js` calls `issueCancellationConfirmation(…, { skipEmail: true })` on the closing refund only; `fiscalDocuments/HOW_IT_WORKS.md` describes confirmations, the sweeper and the worker.
 
 ## 3. Current state
-- Nothing committed (user rule: commit only when asked; never push without explicit confirmation).
-- nodemon backend on :4020 (`NODE_ENV=prodtest`), admin panel :4003. Test tokens: scratchpad `api.sh` from the earlier session may be gone in a new session — mint new ones (see `pleis-local-test-setup` memory).
-- Local organizer login for testing: `pleistest@pleis.hr` / `123456` (local DB only; set this session).
-- **Files changed by someone else during this session — do not mix into my commits:** backend `admin/qr/*`, `organizer/qr/*`, `app/qrCode/qrCodeRoutes.js`, `commonModules/qrCode/models/QR/*`, `config/CONSTANTS.js`, `helperUtils/appDeepLinkUtil.js`, `routes/index.js`, `routes/shareRoute.js`, `server.js`; plus the older unrelated ones (menuItemImport*, clubMembersRepository, userWalletRepository, xlsxWriter, authController, Devices.js). Staff app and guest app also have older unrelated uncommitted changes.
-- Also uncommitted from earlier today: #8 / #10 / #129 / #130 (transaction list, ledger, edit order) — see QA reports ADM-28..31; sidebar renamed to "Transaction list" per spec; analytics Member Activity empty state; order list 2-decimal amounts; transactions-history-v2 column widths.
 
-## 4. Immediate next steps
-1. **#23 / #65 Aircash + KEKS Pay** (Monri v1.4 §4.1): stored as `keks_pay` / `aircash` (backend enum names: add `keksPay`, `aircash` alongside `card/applePay/googlePay` in `commonModules/menuItemsAndOrders/paymentMethods.js` PLEIS_METHODS, labels "KEKS Pay" / "Aircash", `isPleisMethod`, ledger / transaction-list labels, `normalizeDbPaymentMethod` in `monri/monriController.js`, MonriTransaction paymentMethod enum). Billko paymentType 0 Other: check `mapGatewayPaymentType` in `fiscalDocuments/jobs/documentService.js`. App: hosted checkout page in an in-app browser rendering Monri Components `keks-pay` / `air-cash` for one attempt (there is already a Components page in `monriController.redirectToMonriWalletPay` and the Components branch of `createWebPaySession` — extend that), must hand off to the KEKS/Aircash app and return. Order shown: saved cards, Apple/Google Pay, Card, KEKS Pay, Aircash. Never saved, never for subscriptions. Check Monri Components docs for the exact component names / options before coding.
-2. Amount check (spec §3.2) — **DONE for menuorders, ticketingbookings, userreservations** (user: "backend computes, verifies on payment request"). `monriController.assertAmountMatchesOrder` in `createWebPaySession`: sent cents must equal the stored total (menuorders `totalPrice`; ticketingorders `orderPricing.total`; userreservations `amount` = reservation after promo + pre-order), owner must match, not already paid → else 409 `payment_amount_mismatch` / 404 / 409 `order_already_paid`. Tested: wrong amount refused, other user 404, correct amount → Monri link. Guest app `CheckOut.js` now charges the backend total from the create response (`order.orderPricing.total` for tickets, `amount` for reservations) — it used to charge its own computed total; a local ticket payment shows the old formula charged €4.24 on a €7.32 order. Placement already prices server-side (menu, tickets, reservations; no client total read).
-   **Still open:** `combinedBooking` and `tickettransfer` order types pass unverified (logged `[monri] amount not verified`) — find their stored totals and add them. `/redirect`, `/wallet-pay`, `/payment-intent` are unauthenticated and take the amount from the query — check whether anything still uses them; if not, remove the routes (ask the user first). Ticket checkout on the emulator not run yet.
-3. Check #24 (admin settings: Pay now greyed while In-app off) and #66 (app clears a switched-off selection).
-4. Run the guest app billing form on the emulator (OCR via `ClaudeOCR/screen.sh`, never view screenshots).
-5. Update QA reports `tmp/v3/implementations/` (admin-panel ADM-32+, mobile MOB-16+, index coverage rows for 25, 65, 66, 67, 89, 24, 23).
-6. Report to the user and ask before committing.
+- Uncommitted changes in all four repos (backend, admin panel, guest app, staff app). Guest app repo also has the user's unresolved iOS merge conflicts (`project.pbxproj`, `Podfile`, `Podfile.lock`) — not ours, leave them.
+- Checks passing on 8 Dec: verifyMoneyFlowsV17 51/51, verifySubscriptionPricing, verifySubscriptionFlows 86/86, verifyPaymentRedesign; admin `tsc` clean.
+- Processes: :4020 nodemon in the user's terminal on the **local** DB; admin :4003 in the user's terminal; the :4021 worker and the 4030 → 4020 forwarder were started by the previous chat and stop with it — restart them (commands in PLEIS-WORKSPACE.md). The cloudflared tunnel host changes on restart: ask the user for the new one and update `SUCCESS_URL` / `CANCEL_URL` in `.env.prodtest`.
+- Local data: Staklenik organizer (pleistest@pleis.hr) has a paid monthly Ordering + Reservations subscription; ORD-P5LFZZ is a paid, unrefunded test order; QA clones are tagged with `qaTag`.
+
+## 4. Phase 4 status (8 Dec 2026, local, uncommitted)
+
+Built: see `tmp/v3/refundUpdate/plan/04-fiscal-documents-and-refund-email.md` §8. Checks: scratchpad `verifyPhase4.js` 29/29, `httpPhase4.js` 15/15 (Mailgun stubbed), verifyMoneyFlowsV17 51/51, verifyPaymentRedesign pass, admin `tsc` + eslint clean, guest app eslint clean.
+
+Open before Phase 4 is closed:
+1. **Run the migration on the local DB** (needs the user's OK: it drops a Mongo index): `NODE_ENV=dev node backend/scripts/migrateFiscalDocumentsPhase4.js --apply`. Dry run showed: drop old index, link 5 legacy cancellations, backfill 3 (RF-2026-000001, -000003, -000009), 7 purchase rows → GENERATED. Then rerun the reconciliation and a partial-then-closing refund to see two cancellation confirmations and the original CANCELLED only after the second.
+2. Done 8 Dec: admin UI 12/12 headless, guest app Wallet documents + refunds on Pixel_10a (see `04-…md` "Verification"). Real Monri partial refund done (RF-2026-000019, PC-2026-00000026). Open: the refund email failed with Mailgun `Unauthorized` (`.env.prodtest` Mailgun key / base URL) — once fixed, press Send on RF-2026-000019 in the admin drawer and check the Mailgun id + delivery status.
+3. Refund rows as their own Wallet list entries (pending item in `09-pending-by-phase.md`).
+
+## 5. Next phase
+
+Phase 5 Billko: `tmp/v3/refundUpdate/plan/05-billko.md` + its section of `09-pending-by-phase.md`. The refund email's attachment block and the reconciliation's "phase 5" items (ticket storno, cancel fee invoice) wait on it.
+
+
+## 5. Phase 5 status (8 Dec 2026, local, uncommitted)
+
+Built: see `tmp/v3/refundUpdate/plan/05-billko.md` §8. Checks: scratchpad `verifyPhase5.js` 51/51 (scratch DB `pleis-p5-verify`, Billko + Mailgun stubbed), verifyPhase4 29/29, verifyPaymentRedesign, verifyMoneyFlowsV17 51/51, verifySubscriptionFlows 86/86, admin `tsc` + eslint clean.
+Live Billko test host 26/26 on 8 Dec (`livePhase5.js`, `BILLKO_STORNO_ENABLED=true` now in `.env.prodtest`). Waiting on the user: what to do with the four 100×-price subscription test invoices on Billko, the phase 4 migration `--apply`, the Mailgun key in `.env.prodtest`.
+
+Phase 5 follow-ups done 8 Dec: ticketing invoice filters + `invoicePair` (12/12 on real Billko invoices), subscription invoice PDF on Subscription history, `organizerSnapshot` / `billingSnapshot` on ledger rows (5/5). Backfill script written, not applied (real customer data). **Rule from the user: every test uses only cwaliimran@gmail.com** (memory `test-email-only-cwaliimran`).

@@ -3,15 +3,18 @@
  * plan 05-billko §2.1–§2.3). Run once per refund attempt from the refund side
  * effects, after Monri approved; nothing is issued for a declined refund.
  *
- *   TICKETING      whole ticket invoice refunded → POST /invoices/refund (organizer key)  kind ticket_storno
- *                  some tickets                   → create-invoice, transactionType 1,
- *  referent pair of the ticket invoice,  kind ticket_correction
- *   TICKETING      one line per refunded ticket at its price
- *                  the service fee invoice is never touched.
- *   RESERVATION    guest cancelled, guest_retained_cents > 0 → cancel fee invoice to the
- *                  guest: PLEIS key, FEE-CANCEL, Tg4, paymentType of the prepayment   kind cancel_fee
- *   SUBSCRIPTION   full → POST /invoices/refund on the subscription invoice (PLEIS key);
- *                  partial → create-invoice transactionType 1                          kind subscription_refund
+ * TICKETING
+ *   - Whole ticket invoice refunded: POST /invoices/refund with the organizer key
+ *     (kind ticket_storno).
+ *   - Some tickets: create-invoice, transactionType 1, with the referent pair of the
+ *     ticket invoice and one line per refunded ticket at its price (kind ticket_correction).
+ *   - The service fee invoice is never touched.
+ * RESERVATION
+ *   - Guest cancelled with guest_retained_cents > 0: cancel fee invoice to the guest,
+ *     PLEIS key, FEE-CANCEL, Tg4, paymentType of the prepayment (kind cancel_fee).
+ * SUBSCRIPTION
+ *   - Full: POST /invoices/refund on the subscription invoice, PLEIS key.
+ *   - Partial: create-invoice, transactionType 1 (kind subscription_refund).
  *
  * Idempotency (§13.2): every document's orderNumber is the reverse row id. A retry
  * finds the local row, then asks Billko by orderNumber, before it creates anything.
