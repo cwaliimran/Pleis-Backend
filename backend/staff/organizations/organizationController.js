@@ -34,6 +34,16 @@ const getOrganizationsAsStaff = async (req, res) => {
       return formatItemCategory(obj);   // ✅ FIX #2
     });
 
+    // #18 module gating: the staff app hides "new order" / "new reservation" for modules
+    // not in the venue's Company plan (ticketing is always on).
+    const { getActiveModules } = require("../../commonModules/subscriptions/company/moduleAccess");
+    organizations = await Promise.all(
+      organizations.map(async (org) => ({
+        ...org,
+        activeModules: await getActiveModules(org.creator?._id || org.creator),
+      }))
+    );
+
     return sendResponse({
       res,
       statusCode: 200,

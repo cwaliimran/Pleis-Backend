@@ -428,6 +428,9 @@ const placeOrder = async ({
     }
 
     const companyOrganizer = await getOrgCompanyOrganizer(organizationId);
+    // #18 module gating: no new orders without Ordering in the Company's plan
+    // (guest app and staff app both place orders here).
+    await require("../../../commonModules/subscriptions/company/moduleAccess").assertModule(companyOrganizer?._id || companyOrganizer, "ordering");
     await assertOrganizerBillkoReady(companyOrganizer);
 
     const { orderCombos, combosTotal, combosSaleDiscount } =

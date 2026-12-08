@@ -9,6 +9,7 @@ const createRateLimiter = require("../../../helperUtils/rateLimiter");
 const auth = require("../../../middlewares/authMiddleware");
 const roleMiddleware = require("../../../middlewares/roleMiddleware");
 
+const { requireModule } = require("../../../commonModules/subscriptions/company/moduleAccess");
 const router = express.Router();
 
 router.use(auth);
@@ -18,7 +19,7 @@ const ReservationTypeRateLimiter = createRateLimiter("ReservationTypes");
 
 // Routes for Reservation Type Management
 // Create a new Reservation Type
-router.post("/", roleMiddleware(["admin","organizer"]), ReservationTypeRateLimiter, createReservationType);
+router.post("/", roleMiddleware(["admin","organizer"]), ReservationTypeRateLimiter, requireModule("reservations"), createReservationType); // #18: new types need Reservations in the plan
 
 // Get all Reservation Types with pagination
 router.get("/", roleMiddleware(["admin", "staff","organizer"]), ReservationTypeRateLimiter, getReservationTypes);

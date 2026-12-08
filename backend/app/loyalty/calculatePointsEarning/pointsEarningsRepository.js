@@ -16,6 +16,12 @@ const calculatePointsRepo = async (
   if (company.companyDetails.status !== "active") {
     totalSpendingCompany = 0;
   }
+  // #18 module gating: no club (organizer) points without Loyalty in the Company's plan.
+  // Global Pleis points are not part of the organizer's Loyalty module and still accrue.
+  const { hasModule } = require("../../../commonModules/subscriptions/company/moduleAccess");
+  if (totalSpendingCompany > 0 && !(await hasModule(companyOrganizer, "loyalty"))) {
+    totalSpendingCompany = 0;
+  }
   const [
     globalWallet,
     userCompanyWallet,

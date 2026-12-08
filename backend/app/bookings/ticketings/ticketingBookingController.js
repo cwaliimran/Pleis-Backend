@@ -34,10 +34,12 @@ const createTicketingBooking = async (req, res) => {
     const ticketIds = ticketIdsOf(ticketings);
     let consent;
     try {
-      // #18 module gating: no new ticket (or reservation) sales without the module in the plan.
-      const companies = await TicketingsModel.find({ _id: { $in: ticketIds.filter((id) => mongoose.isValidObjectId(id)) } }).distinct("companyOrganizer");
-      await assertModule(companies, "ticketing");
-      if (reservation) await assertModule(companies, "reservations");
+      // #18 module gating: ticketing is always on; the reservation part of a combined
+      // checkout needs Reservations in the Company's plan.
+      if (reservation) {
+        const companies = await TicketingsModel.find({ _id: { $in: ticketIds.filter((id) => mongoose.isValidObjectId(id)) } }).distinct("companyOrganizer");
+        await assertModule(companies, "reservations");
+      }
       consent = await assertCheckoutConsent({ confirmations: req.body.confirmations, ticketIds });
     } catch (error) {
       await session.abortTransaction();

@@ -230,6 +230,10 @@ const giftPoints = async (companyOrganizer, user, points, notes) => {
         }
       };
     }
+    // #18 module gating: no gifted club points without Loyalty in the Company's plan.
+    if (!(await require("../../../commonModules/subscriptions/company/moduleAccess").hasModule(companyOrganizer, "loyalty"))) {
+      return { error: { message: "module_not_in_plan" } };
+    }
 
     const clubMember = await ClubMembers.findOne({ user, companyOrganizer }).session(session);
     if (!clubMember) {

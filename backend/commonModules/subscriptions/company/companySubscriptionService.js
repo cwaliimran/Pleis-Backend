@@ -162,7 +162,7 @@ async function viewOf(sub, { role, D, now = new Date() } = {}) {
     contractHolder: names.holder,
     contractNumber: sub.contractNumber,
     plan: { modules: plan.modules, orgs: plan.orgs, contract: plan.contract },
-    // Modules in force right now (#18 / #88 gating): ordering always, the rest when in a paid plan.
+    // Modules in force right now (#18 / #88 gating): ticketing always, the rest when in a paid plan.
     activeModules: require("./moduleAccess").activeModulesOf(sub, D),
     renewalMode: sub.renewalMode,
     status: sub.status,

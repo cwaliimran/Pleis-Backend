@@ -34,6 +34,9 @@ const getCustomCategoriesWithFilters = async (
     ? { "otherInfo.categories": { $in: catObjIds } }
     : {};
 
+  // Loyalty clubs (User objects) are listed only for companies whose plan includes Loyalty.
+  const loyaltyCompanyIds = await require("../../commonModules/subscriptions/company/moduleAccess").companyIdsWithModule("loyalty");
+
   const of = objectFilters || {};
   const tagIds = of.tagIds || [];
   const venueTypeIds = of.venueTypeIds || [];
@@ -75,6 +78,7 @@ const getCustomCategoriesWithFilters = async (
         foreignField: "_id",
         as: "userObjects",
         pipeline: [
+          { $match: { _id: { $in: loyaltyCompanyIds } } },
           {
             $project: {
               profileIcon: 1,

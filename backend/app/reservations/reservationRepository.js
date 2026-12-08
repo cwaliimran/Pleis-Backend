@@ -960,6 +960,10 @@ const createReservation = async (data, session) => {
       pointsPerEuro: 10,
       bonusPoints: data.reservationSnapshot.bonusPoints,
     };
+    // #18 module gating: no club points without Loyalty in the Company's plan (global points stay).
+    if (!(await require("../../commonModules/subscriptions/company/moduleAccess").hasModule(userReservation.companyOrganizer, "loyalty"))) {
+      companyPoints = { ...companyPoints, base: 0, total: 0, bonusPoints: 0 };
+    }
 
     let globalPoints = {
       base: data.reservationSnapshot.bonusPoints,

@@ -291,7 +291,10 @@ async function searchLoyaltyClubs(ctx) {
   //
   // BASE MATCH FOR COMPANY
   //
+  // Only companies whose plan includes Loyalty are listed as clubs.
+  const loyaltyCompanyIds = await require("../../../commonModules/subscriptions/company/moduleAccess").companyIdsWithModule("loyalty");
   const baseMatch = {
+    _id: { $in: loyaltyCompanyIds },
     "accountState.status": "active",
     "accountState.userType": "organizer",
     "companyDetails.status": "active",

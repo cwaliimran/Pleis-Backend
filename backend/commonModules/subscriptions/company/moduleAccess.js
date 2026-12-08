@@ -2,20 +2,22 @@
  * Module gating (Requirement Set #18 "lock modules not in plan", #88 "show only modules
  * included in organizer's plan").
  *
- *   ordering      always active: free and on by default for every organizer.
- *   reservations  active when the Company's subscription is Active, the module is in its
- *   ticketing     plan, and the plan has been paid: either a first payment went through
- *   loyalty       (startDate set) or nothing is owed for these modules (ticketing alone with
- *                 the setup fee paid, a 0 € override, ...). During the 10-day grace period
- *                 the subscription stays Active, so the modules stay on (spec §8).
+ *   ticketing     always active: no monthly fee, on by default for every organizer.
+ *   ordering      active when the Company's subscription is Active, the module is in its
+ *   reservations  plan, and the plan has been paid: either a first payment went through
+ *   loyalty       (startDate set) or nothing is owed for these modules (a 0 € override, ...).
+ *                 During the 10-day grace period the subscription stays Active, so the
+ *                 modules stay on (spec §8).
  *
- * Only NEW sales are blocked when a module is off; existing bookings keep working.
+ * A module that is off still shows its existing data (bookings, orders, reservations,
+ * members); only NEW things are blocked: new sales, new offerings, new club members,
+ * loyalty points on new purchases.
  */
 const mongoose = require("mongoose");
 const { cache, invalidate } = require("../../../config/redis/redisCache");
 
-const ALWAYS_ON = Object.freeze(["ordering"]);
-const GATED_MODULES = Object.freeze(["reservations", "ticketing", "loyalty"]);
+const ALWAYS_ON = Object.freeze(["ticketing"]);
+const GATED_MODULES = Object.freeze(["ordering", "reservations", "loyalty"]);
 const CACHE_NS = "subscription:modules:v1";
 
 /** Pure: the modules a subscription document makes active right now. */
@@ -24,7 +26,7 @@ function activeModulesOf(sub, defaults) {
   const gated = (sub.modules || []).filter((m) => GATED_MODULES.includes(m));
   if (!gated.length) return [...ALWAYS_ON];
   if (!sub.startDate) {
-    // Never paid: the gated modules count only when nothing is owed for them.
+    // Never paid: the gated modules count only when nothing is owed for them (ticketing is free).
     const pricing = require("./subscriptionPricing");
     const plan = { modules: gated, orgs: sub.orgs || 1, contract: sub.contract || "monthly", px: sub.px || {} };
     const owed = pricing.periodAmount(plan, defaults, sub.lowered) + pricing.setupFeeDue(plan, defaults, sub.billingSetupPaidAt);
@@ -33,7 +35,7 @@ function activeModulesOf(sub, defaults) {
   return [...ALWAYS_ON, ...gated];
 }
 
-/** Active modules of a Company (organizer user id). Unknown company → ordering only. */
+/** Active modules of a Company (organizer user id). Unknown company → ticketing only. */
 async function getActiveModules(companyId) {
   if (!companyId || !mongoose.isValidObjectId(String(companyId))) return [...ALWAYS_ON];
   return cache({
@@ -50,6 +52,29 @@ async function getActiveModules(companyId) {
       }
     },
   });
+}
+
+/**
+ * Companies (organizer user ids, as ObjectIds) for which `module` is active — for list
+ * queries that must leave the others out (e.g. loyalty clubs in search and discovery).
+ * Returns null for an always-on module (no filter needed).
+ */
+async function companyIdsWithModule(module) {
+  if (ALWAYS_ON.includes(module)) return null;
+  const ids = await cache({
+    namespace: `${CACHE_NS}:list:${module}`,
+    ttl: 60,
+    fetchFn: async () => {
+      const CompanySubscription = require("./CompanySubscription.model");
+      const { loadPlatformDefaults } = require("./platformDefaults");
+      const [subs, defaults] = await Promise.all([
+        CompanySubscription.find({ status: "Active", modules: module }).lean(),
+        loadPlatformDefaults(),
+      ]);
+      return subs.filter((s) => activeModulesOf(s, defaults).includes(module)).map((s) => String(s.companyId));
+    },
+  });
+  return (ids || []).map((id) => new mongoose.Types.ObjectId(id));
 }
 
 const hasModule = async (companyId, module) =>
@@ -76,14 +101,28 @@ async function companyOfOrganization(organizationId) {
   return org?.creator ? String(org.creator) : null;
 }
 
-const invalidateModules = (companyId) => invalidate(`${CACHE_NS}:${companyId}`);
+const invalidateModules = (companyId) =>
+  Promise.all([invalidate(`${CACHE_NS}:${companyId}`), invalidate(`${CACHE_NS}:list:`)]);
 
-/** The Company an organizer-side request acts for (organizer / manager / staff); admins → null. */
-function companyOfRequest(req) {
+/**
+ * The Company an organizer-side request acts for; admins → null. Auth turns a manager into
+ * the organizer; staff are resolved from the venue in the request, else from their venues.
+ */
+async function companyOfRequest(req) {
   const type = req.user?.userType || req.user?.accountState?.userType;
   if (type === "admin") return null;
   if (type === "organizer") return req.user._id;
-  return req.query?.companyOrganizer || req.body?.companyOrganizer || null;
+  const explicit = req.query?.companyOrganizer || req.body?.companyOrganizer;
+  if (explicit) return explicit;
+  const orgId = req.body?.organizationId || req.body?.organization || req.query?.organizationId || req.query?.organization;
+  const fromOrg = await companyOfOrganization(orgId);
+  if (fromOrg) return fromOrg;
+  if (type === "staff" && req.user?._id) {
+    const Organizations = require("@OrganizationModel");
+    const org = await Organizations.findOne({ status: "active", "staff.user": req.user._id }).select("creator").lean();
+    return org?.creator ? String(org.creator) : null;
+  }
+  return null;
 }
 
 /**
@@ -91,9 +130,9 @@ function companyOfRequest(req) {
  * Admins pass; an organizer / manager / staff of a Company without the module gets 403.
  */
 const requireModule = (module) => async (req, res, next) => {
-  const companyId = companyOfRequest(req);
-  if (!companyId) return next();
   try {
+    const companyId = await companyOfRequest(req);
+    if (!companyId) return next();
     await assertModule(companyId, module);
     return next();
   } catch (error) {
@@ -107,6 +146,7 @@ module.exports = {
   GATED_MODULES,
   activeModulesOf,
   getActiveModules,
+  companyIdsWithModule,
   hasModule,
   assertModule,
   invalidateModules,

@@ -180,6 +180,8 @@ const reservationOrderFinalizerService = async ({ reservationId, result }) => {
       const totalPrice = userReservation.amount || 0;
 
       let bonusPoints = userReservation?.reservationSnapshot?.bonusPoints ?? 0;
+      // #18 module gating: reservation bonus points are club points — none without Loyalty.
+      if (bonusPoints > 0 && !(await require("../../../../commonModules/subscriptions/company/moduleAccess").hasModule(userReservation.companyOrganizer, "loyalty"))) bonusPoints = 0;
 
       const pointsCalculation = await calculatePointsRepo(
         userReservation.userId,
