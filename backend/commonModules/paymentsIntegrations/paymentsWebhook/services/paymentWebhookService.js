@@ -237,8 +237,9 @@ const processPaymentWebhook = async ({
       subscription: "subscription_invoice",
       menuorders: "ordering_confirmation",
       userreservations: "reservation_confirmation",
+      ticketingbookings: "ticketing_invoices",
     }[orderType];
-    // ticketing_invoices: check-in (fiscalTiming). ordering/reservation also enqueued in finalizers.
+    // Also enqueued in the finalizers; the jobId makes the second add a no-op.
     if (fiscalKind) {
       fireAndForget(
         enqueueFiscalDocument({ kind: fiscalKind, orderId }),

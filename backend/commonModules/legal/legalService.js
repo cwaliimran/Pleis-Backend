@@ -287,6 +287,26 @@ const acceptDocuments = async ({ user, acceptances = [], source = "reacceptance"
 };
 
 /**
+ * Latest consent-log row per document type for one account → { [type]: { version, acceptedAt } }.
+ * A type whose latest row is a withdrawal counts as not accepted.
+ */
+const latestConsentByType = async (userId, types) => {
+  if (!userId || !types.length) return {};
+  const rows = await ConsentLog.aggregate([
+    { $match: { user: new mongoose.Types.ObjectId(String(userId)), documentType: { $in: types } } },
+    { $sort: { acceptedAt: -1, _id: -1 } },
+    { $group: { _id: "$documentType", action: { $first: "$action" }, version: { $first: "$documentVersion" }, acceptedAt: { $first: "$acceptedAt" } } },
+  ]);
+  const out = {};
+  for (const r of rows) {
+    if (r.action === CONSENT_ACTIONS.ACCEPTED && Number(r.version) > 0) {
+      out[r._id] = { version: Number(r.version), acceptedAt: r.acceptedAt };
+    }
+  }
+  return out;
+};
+
+/**
  * Documents shown to the signed-in account (spec 1.5: App → Settings → Legal,
  * Partner Dashboard → Legal), each with the version the account accepted and when.
  * A document that has not been published yet is returned with `published: false`.
@@ -296,12 +316,20 @@ const getMyDocuments = async (user) => {
   const types = DISPLAYED_DOCUMENTS_BY_USER_TYPE[userType] || [];
   if (!types.length) return { userType, documents: [] };
 
-  const fresh = await UserModel().findById(user._id).select("legalAcceptances").lean();
-  const accepted = fresh?.legalAcceptances || {};
+  const [fresh, logged] = await Promise.all([
+    UserModel().findById(user._id).select("legalAcceptances").lean(),
+    latestConsentByType(user._id, types),
+  ]);
+  const snapshot = fresh?.legalAcceptances || {};
   const documents = await Promise.all(
     types.map(async (type) => {
       const latest = await getLatestDocument(type);
-      const acc = accepted?.[type];
+      // PSA / DPA are accepted on subscription and live only in the consent log;
+      // the snapshot covers registration / re-acceptance. Show the newer of the two.
+      const fromSnapshot = snapshot?.[type]?.version != null ? snapshot[type] : null;
+      const fromLog = logged[type] || null;
+      const acc =
+        fromLog && (!fromSnapshot || Number(fromLog.version) > Number(fromSnapshot.version)) ? fromLog : fromSnapshot;
       return {
         type,
         title: DOCUMENT_TITLES[type],

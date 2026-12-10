@@ -19,6 +19,9 @@ const { emitMenuOrderPaymentSockets } = require("@socketIo/orders/orderSocketEmi
 const {
   recordPaidCaptureLedger,
 } = require("../../ledger/ledgerWriter");
+const {
+  maybeEnqueueTicketingDocuments,
+} = require("../../../fiscalDocuments/fiscalTiming");
 
 /**
  * Ticketing Order Finalizer
@@ -215,7 +218,7 @@ const ticketingOrderFinalizerService = async ({ orderId, result }) => {
         throw new Error(trx.message || "wallet_update_failed");
       }
 
-      // Success: tickets marked valid. Fiscal invoices enqueue on staff check-in.
+      // Success: tickets marked valid. Documents are queued after commit.
     }
 
     // =====================================================
@@ -346,8 +349,8 @@ const ticketingOrderFinalizerService = async ({ orderId, result }) => {
         }),
         "LEDGER_TICKETING_CAPTURE",
       );
-      // ticketing_invoices: deferred to first paid-ticket check-in (fiscalTiming)
-      // ordering / reservation confirmations: enqueued at payment in their finalizers
+      // Payment confirmation + both Billko invoices at payment (Billko v3.5 §1.3).
+      maybeEnqueueTicketingDocuments(order);
     }
 
     if (order.orderPricing?.total && order.orderPricing.total > 0) {

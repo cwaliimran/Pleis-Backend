@@ -144,12 +144,36 @@ async function companyName(companyId) {
   };
 }
 
+/** §6 breakdown of a plan down to the monthly price, the lowered price, the period and the setup fee due. */
+function priceOf(plan, sub, D) {
+  const breakdown = pricing.computePrice(plan, D);
+  return {
+    ...breakdown,
+    loweredPct: Number(sub.lowered?.pct || 0),
+    calculated: breakdown.monthly,
+    monthly: pricing.monthlyPrice(plan, D, sub.lowered),
+    period: pricing.periodAmount(plan, D, sub.lowered),
+    setupFee: effectiveRates(sub, D).prices.billing,
+    setupFeeDue: pricing.setupFeeDue(plan, D, sub.billingSetupPaidAt),
+    billingSetupPaidAt: sub.billingSetupPaidAt,
+  };
+}
+
+/** When an Inactive subscription ended, and whether it ended because the grace period ran out (§8). */
+async function endedOf(sub) {
+  if (sub.status !== "Inactive") return null;
+  const row = await SubscriptionChangeLog.findOne({ subscriptionId: sub._id, changeTypes: "status", "after.status": "Inactive" })
+    .sort({ createdAt: -1 })
+    .lean();
+  if (!row) return { at: null, unpaid: false };
+  const unpaid = row.actor?.role === "system";
+  return { at: (unpaid && row.before?.graceUntil) || row.createdAt, unpaid };
+}
+
 /** Everything the Edit window and the organizer screen show. Admin also gets the raw overrides. */
 async function viewOf(sub, { role, D, now = new Date() } = {}) {
   D = D || (await loadPlatformDefaults());
   const plan = planOf(sub);
-  const breakdown = pricing.computePrice(plan, D);
-  const monthly = pricing.monthlyPrice(plan, D, sub.lowered);
   const eff = effectiveRates(sub, D);
   const names = await companyName(sub.companyId);
   const graceReminders = sub.billingState === "past_due" && sub.nextDueAt
@@ -172,17 +196,11 @@ async function viewOf(sub, { role, D, now = new Date() } = {}) {
     startDate: sub.startDate,
     currentPeriodStart: sub.currentPeriodStart,
     nextDueAt: sub.nextDueAt,
-    price: {
-      ...breakdown,
-      loweredPct: Number(sub.lowered?.pct || 0),
-      calculated: breakdown.monthly,
-      monthly,
-      period: pricing.periodAmount(plan, D, sub.lowered),
-      setupFee: eff.prices.billing,
-      setupFeeDue: pricing.setupFeeDue(plan, D, sub.billingSetupPaidAt),
-      billingSetupPaidAt: sub.billingSetupPaidAt,
-    },
+    price: priceOf(plan, sub, D),
     effective: eff,
+    // Platform tiers the organizer screen states (per-organization ladder, bundle, term discount).
+    tiers: { multiOrg: D.multiOrg, bundle: D.bundle, termDiscount: D.termDiscount },
+    ended: await endedOf(sub),
     overrides: role === "superadmin" ? { px: sub.px || {}, comm: sub.comm || {}, svc: sub.svc || {}, allow: sub.allow || {} } : null,
     pendingChange: sub.pendingChange,
     pendingChangeMonthly: sub.pendingChange ? pricing.monthlyPrice({ ...plan, ...sub.pendingChange }, D, sub.lowered) : null,
@@ -238,6 +256,18 @@ function cleanOverride(obj, keys) {
 
 const sameJson = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/** Same modules (any order), organizations and contract. */
+const samePlan = (a, b) =>
+  sameJson([...(a.modules || [])].sort(), [...(b.modules || [])].sort()) && Number(a.orgs) === Number(b.orgs) && a.contract === b.contract;
+
+/** The plan saved for the next charge (a pending change, or an unpaid term upgrade), or null. */
+function scheduledPlanOf(sub) {
+  const current = { modules: sub.modules || [], orgs: sub.orgs || 1, contract: sub.contract || "monthly" };
+  if (sub.pendingChange) return { ...current, ...sub.pendingChange };
+  if (sub.pendingUpgrade?.plan) return { ...current, ...sub.pendingUpgrade.plan };
+  return null;
+}
+
 /**
  * Apply an edit. actor { userId, role: superadmin | organizer | manager, name }.
  * patch: modules, orgs, contract, renewalMode (both roles); px, comm, svc, allow,
@@ -264,10 +294,26 @@ async function updateSubscription({ companyId, patch = {}, actor, now = new Date
   };
   if (next.modules.includes("loyalty") && !next.modules.some((m) => TXN_MODULES.includes(m))) fail("loyalty_needs_transaction_module", 400);
   const current = { modules: sub.modules, orgs: sub.orgs, contract: sub.contract };
-  const planChanged = !sameJson([...next.modules].sort(), [...current.modules].sort()) || next.orgs !== current.orgs || next.contract !== current.contract;
-  if (!sameJson([...next.modules].sort(), [...current.modules].sort())) changeTypes.add("modules");
-  if (next.orgs !== current.orgs) changeTypes.add("orgs");
-  if (next.contract !== current.contract) changeTypes.add("contract");
+  let planChanged = !samePlan(next, current);
+  // The organizer screen shows the plan in force at the next charge (a saved change included).
+  const scheduled = scheduledPlanOf(sub);
+  if (!isAdmin && scheduled) {
+    if (samePlan(next, scheduled)) {
+      // The saved change sent back unchanged (e.g. only the renewal mode moved): keep it as it is.
+      planChanged = false;
+    } else if (!planChanged) {
+      // Back to the plan in force: the saved change is cancelled.
+      Object.assign($set, { pendingChange: null, pendingChangeAt: null, pendingUpgrade: null });
+      if (!sameJson([...next.modules].sort(), [...scheduled.modules].sort())) changeTypes.add("modules");
+      if (next.orgs !== scheduled.orgs) changeTypes.add("orgs");
+      if (next.contract !== scheduled.contract) changeTypes.add("contract");
+    }
+  }
+  if (planChanged) {
+    if (!sameJson([...next.modules].sort(), [...current.modules].sort())) changeTypes.add("modules");
+    if (next.orgs !== current.orgs) changeTypes.add("orgs");
+    if (next.contract !== current.contract) changeTypes.add("contract");
+  }
 
   let quote = null;
   let effectiveFrom = now;
@@ -312,6 +358,11 @@ async function updateSubscription({ companyId, patch = {}, actor, now = new Date
   if (patch.renewalMode && patch.renewalMode !== sub.renewalMode) {
     if (!["automatic", "manual"].includes(patch.renewalMode)) fail("invalid_renewal_mode", 400);
     $set.renewalMode = patch.renewalMode;
+    // Prototype v3.5: "No card is stored. Switching to Manual erases a stored card."
+    if (patch.renewalMode === "manual") {
+      $set.cardTokenEncrypted = null;
+      $set.cardLabel = null;
+    }
     changeTypes.add("renewal");
   }
 
@@ -424,6 +475,8 @@ async function previewChange({ companyId, patch = {}, now = new Date() }) {
     nowMonthly: pricing.monthlyPrice(planOf(sub), D, sub.lowered),
     afterMonthly: pricing.monthlyPrice(next, D, sub.lowered),
     breakdown: pricing.computePrice(next, D),
+    // The plan on screen, in the same shape as the view's price (organizer "Your price").
+    price: priceOf(next, sub, D),
     loweredPct: Number(sub.lowered?.pct || 0),
     setupFeeDue: pricing.setupFeeDue(next, D, sub.billingSetupPaidAt),
     whenCharged: !started ? "first_payment" : quote.chargeNow ? "now" : "next_due",
@@ -483,6 +536,8 @@ async function serviceFeeFor(companyId) {
 
 module.exports = {
   changedDuringGrace,
+  samePlan,
+  scheduledPlanOf,
   serviceFeeFor,
   ORGANIZER_FIELDS,
   ADMIN_ONLY,

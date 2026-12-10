@@ -1,9 +1,11 @@
 /**
  * Customer document enqueue timing (Billko §1.3 + product rules).
  *
- * - Ticketing: Billko fiscal invoices (fee + tickets) once per paid order on first
- *   staff check-in (jobId ticketing_invoices-{orderId}); free / zero-amount skipped.
- *   Doc §1.3/§4 issues at payment; product keeps check-in trigger.
+ * - Ticketing: payment confirmation + Billko fiscal invoices (fee + tickets) at
+ *   payment, once per paid order (jobId ticketing_invoices-{orderId}); free /
+ *   zero-amount skipped (Billko v3.5 §1.3, §1.4; Requirement Set P3). The first
+ *   staff check-in queues the same job again as a fallback for orders paid
+ *   before this rule; issuing is idempotent, so nothing is issued twice.
  *   Live Billko create only when BILLKO_FISCALIZE_ENABLED=true; payment confirmation
  *   still issues when the flag is off.
  * - Ordering: payment confirmation only, at payment (paid + amount > 0). No Billko.
@@ -43,7 +45,23 @@ function isMinSpendReservation(reservation) {
   );
 }
 
+/** Payment confirmation + ticket invoices — call when a ticket order becomes paid. */
+function maybeEnqueueTicketingDocuments(order) {
+  if (!order?._id) return;
+  if (order.paymentDetails?.paymentStatus !== "paid") return;
+  if (!(Number(order.orderPricing?.total || 0) > 0)) return;
+
+  fireAndForget(
+    enqueueFiscalDocument({
+      kind: "ticketing_invoices",
+      orderId: order._id,
+    }),
+    "FISCAL_TICKETING_DOCUMENTS",
+  );
+}
+
 /**
+ * Fallback for orders paid before documents were issued at payment.
  * Idempotent via BullMQ jobId. Safe to call on every check-in for the same order.
  */
 async function enqueueTicketingInvoicesOnScan(orderId) {
@@ -94,6 +112,7 @@ function maybeEnqueueReservationConfirmation(reservation) {
 
 module.exports = {
   isMinSpendReservation,
+  maybeEnqueueTicketingDocuments,
   enqueueTicketingInvoicesOnScan,
   maybeEnqueueOrderingConfirmation,
   maybeEnqueueReservationConfirmation,

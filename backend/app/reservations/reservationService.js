@@ -176,13 +176,17 @@ const getUserReservationDetailsService = async (id, timezone) => {
       policyForReservation(reservation, reservation.reservationPreferences?.cancellationPolicy),
     );
 
+    // `id` may be a booking code (RSV-XXXXXX), so key the refund lookup on the
+    // reservation that was found.
+    const reservationId = reservation._id;
+
     // Format the reservation if necessary
     reservation = userReservationsFormatter(reservation, timezone);
     reservation.canCancel = eligibility.canCancel;
     // Refund of the prepayment, for "Refund processing" / "Refunded" (Monri v1.9 §7).
     {
       const RefundAttempt = require("../../commonModules/paymentsIntegrations/refunds/RefundAttempt.model");
-      const last = await RefundAttempt.findOne({ orderId: id, module: "RESERVATION" })
+      const last = await RefundAttempt.findOne({ orderId: reservationId, module: "RESERVATION" })
         .sort({ createdAt: -1 })
         .select("status refundNumber amounts.guestGetsCents amounts.guestRetainedCents approvedAt")
         .lean();

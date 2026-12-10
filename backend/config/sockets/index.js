@@ -11,6 +11,12 @@ function initializeSockets(io) {
   orderSocketHandler(io.of("/organizer/orders"), "organizer");
   orderSocketHandler(io.of("/user/orders"), "user");
 
+  // Reservations: same rooms (user:{id} / org:{id}) and handshake as orders.
+  orderSocketHandler(io.of("/staff/reservations"), "staff");
+  orderSocketHandler(io.of("/admin/reservations"), "admin");
+  orderSocketHandler(io.of("/organizer/reservations"), "organizer");
+  orderSocketHandler(io.of("/user/reservations"), "user");
+
   menuItemSocketHandler(io.of("/user/menu"));
   menuItemSocketHandler(io.of("/staff/menu"));
   menuItemSocketHandler(io.of("/admin/menu"));

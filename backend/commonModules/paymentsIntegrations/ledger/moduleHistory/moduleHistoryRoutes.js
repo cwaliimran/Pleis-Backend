@@ -6,7 +6,7 @@
  * GET /admin/module-history/:module/export   CSV of the filtered rows
  * Same paths under /organizer/… with the organizer visibility (#8).
  *
- * :module = ordering | reservations | ticketing | subscriptions
+ * :module = ordering | reservations | ticketing | subscriptions | loyalty
  * Query: page, limit, dateBasis, from, to (ISO), search, latestStateOnly,
  *        filters (JSON of the page's filter-panel values).
  *
@@ -24,6 +24,7 @@ const MODULES = {
   reservations: () => require("./reservationHistory"),
   ticketing: () => require("./ticketingHistory"),
   subscriptions: () => require("./subscriptionHistory"),
+  loyalty: () => require("./loyaltyHistory"),
 };
 
 const router = express.Router();

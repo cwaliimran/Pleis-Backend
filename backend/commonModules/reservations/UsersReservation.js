@@ -304,6 +304,11 @@ UserReservationsSchema.index({
 UserReservationsSchema.index({ organizationId: 1, "timingSlots.dateTimeSlots.timeSlots.startTime": -1 });
 UserReservationsSchema.index({ organizationId: 1, createdAt: -1 });
 
+// Live RESERVATION_UPDATE to the guest app, staff app and admin panel on every write.
+require("../../config/sockets/reservations/reservationSocketEmitter").attachReservationSocketHooks(
+  UserReservationsSchema,
+);
+
 const UserReservations = mongoose.model("UserReservations", UserReservationsSchema);
 
 /** Statuses that hold seats / count toward booked capacity & occupancy. */

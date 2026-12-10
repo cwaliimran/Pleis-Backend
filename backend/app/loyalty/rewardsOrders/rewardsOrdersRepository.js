@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { normalizeBookingCode } = require("@utils/bookingCodeUtil");
 const { isRewardEndDateExpired } = require("../../../commonModules/loyalty/rewards/utils/rewardEndDate");
 const Reward = require("@RewardModel");
 const { RewardsOrders } = require("@LoyaltyRewardsOrdersModel");
@@ -389,7 +390,8 @@ const getUserOrders = async (
 
 
 const getOrderDetails = async (orderId) => {
-  // Frontend may send MongoDB _id or human-readable bookingId (e.g. RWD-XXXXXX)
+  // Frontend may send MongoDB _id or human-readable bookingId, with or without
+  // its prefix (RWD-XXXXXX, RWDXXXXXX or XXXXXX)
   const isObjectId =
     typeof orderId === "string" &&
     mongoose.Types.ObjectId.isValid(orderId) &&
@@ -397,7 +399,7 @@ const getOrderDetails = async (orderId) => {
 
   const match = isObjectId
     ? { _id: new mongoose.Types.ObjectId(orderId) }
-    : { bookingId: String(orderId).toUpperCase() };
+    : { bookingId: normalizeBookingCode(orderId, "RWD") };
 
   const pipeline = [
     { $match: match },

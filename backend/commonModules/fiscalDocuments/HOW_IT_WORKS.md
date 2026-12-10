@@ -133,11 +133,11 @@ Mustache-style `{{TOKEN}}` HTML:
 
 ## How a payment becomes a document
 
-Timing (aligned with Billko §1.3 for ordering/reservation; ticketing trigger is product override):
+Timing (aligned with Billko v3.5 §1.3 for every module):
 
 | Kind | When enqueued |
 | --- | --- |
-| `ticketing_invoices` | First staff check-in of a **paid** ticket on the order (`eventRepository` check-in / bulk-checkin). Free / zero-amount orders skipped. JobId = once per order. **Doc §1.3/§4:** at payment; **product:** still at QR check-in. |
+| `ticketing_invoices` | Ticket order `paymentStatus=paid` **and** total > 0 (ticketing finalizer + payment webhook, `fiscalTiming.maybeEnqueueTicketingDocuments`). Payment confirmation + service fee invoice + ticket invoice. Free / zero-amount orders skipped. JobId = once per order. The first staff check-in queues it again as a fallback for orders paid before this rule (idempotent). |
 | `ordering_confirmation` | Menu order `paymentStatus=paid` **and** settled amount > 0 (card/cash due **or** reservation voucher spend). Payment confirmation only — no Billko. Voucher is a payment method, not a discount / not a free order. |
 | `reservation_confirmation` | Reservation `paymentStatus=paid` **and** amount > 0 (reservation finalizer, webhook, test-pay). Payment confirmation only — no Billko; voucher block on PDF for min-spend. Issued **at reservation payment**, not when the voucher is later spent on ordering. Free / €0: plain email only. |
 | `subscription_invoice` | At subscription payment (unchanged). |
@@ -177,7 +177,7 @@ jobs/documentService.handleSuccessfulPayment
 
 Enqueue sources:
 
-- Staff event check-in / bulk-checkin (`fiscalTiming.enqueueTicketingInvoicesOnScan`)
+- Ticket payment (`fiscalTiming.maybeEnqueueTicketingDocuments`); staff event check-in / bulk-checkin as a fallback (`fiscalTiming.enqueueTicketingInvoicesOnScan`)
 - Menu payment: finalizer + webhook + admin/staff when `paymentStatus` becomes paid (`fiscalTiming.maybeEnqueueOrderingConfirmation`)
 - Reservation payment: finalizer + webhook + test-pay (`fiscalTiming.maybeEnqueueReservationConfirmation`)
 - `paymentsWebhook` for subscription, ordering, and reservation (ticketing still deferred to scan)
@@ -189,7 +189,7 @@ Mapping from order type:
 
 | Order type | Job kind | Document |
 | --- | --- | --- |
-| `ticketingbookings` | `ticketing_invoices` | Fiscal invoices + payment confirmation (at check-in; doc says at payment) |
+| `ticketingbookings` | `ticketing_invoices` | Fiscal invoices + payment confirmation at payment |
 | `menuorders` | `ordering_confirmation` | Payment confirmation (PDF) at payment |
 | `userreservations` | `reservation_confirmation` | Payment confirmation (PDF) at payment; free/€0 never |
 | `subscription` | `subscription_invoice` | Fiscal e-invoice |
@@ -320,7 +320,7 @@ Writes HTML previews to `tmp/payment-confirmation-previews/` and asserts wiring 
   refund's side effects; after that it goes without the attachment and reconciliation reports the gap.
 - Gates: storno / correction / refund invoice need `BILLKO_FISCALIZE_ENABLED` and `BILLKO_STORNO_ENABLED`;
   the cancel fee invoice needs `BILLKO_FISCALIZE_ENABLED`. With a gate off the effect records `skipped`.
-- Ticket invoices are issued at the first check-in and leave out tickets refunded before that.
+- Ticket invoices are issued at payment; a ticket refunded before the invoice was issued (technical error) is left off it.
 - Billko API shapes seen on the test host (8 Dec 2026): dates are ISO 8601 with offset both ways
   (`formatBillkoDate`); `GET /invoices?orderNumber=` is camelCase with lines in `invoiceProducts` and
   `transactionType` "Sale" / "Refund"; `GET /invoices/{id}` is PascalCase (`Base64Content`,

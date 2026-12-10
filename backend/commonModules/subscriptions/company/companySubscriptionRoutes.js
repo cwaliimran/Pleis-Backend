@@ -187,12 +187,16 @@ organizer.put("/", rl, async (req, res) => {
   try {
     const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => svc.ORGANIZER_FIELDS.includes(k) || svc.ADMIN_ONLY.includes(k)));
     // A change to the plan is accepted together with the PSA and DPA (re-acceptance on change).
-    const current = await svc.loadForCompany(companyOf(req));
-    const sameMods = (a = [], b = []) => a.length === b.length && a.every((m) => b.includes(m));
-    const planChanged =
-      (Array.isArray(patch.modules) && !sameMods(patch.modules, current.modules)) ||
-      (patch.orgs != null && Number(patch.orgs) !== current.orgs) ||
-      (patch.contract && patch.contract !== current.contract);
+    // Compared with the plan in force at the next charge: a saved change already carries its PSA
+    // acceptance, so sending it back (e.g. when only the renewal mode moves) asks for nothing.
+    const sub = await svc.loadForCompany(companyOf(req));
+    const base = svc.scheduledPlanOf(sub) || { modules: sub.modules, orgs: sub.orgs, contract: sub.contract };
+    const requested = {
+      modules: Array.isArray(patch.modules) ? [...new Set(patch.modules)] : base.modules,
+      orgs: patch.orgs != null ? Math.max(1, Math.floor(Number(patch.orgs) || 1)) : base.orgs,
+      contract: patch.contract || base.contract,
+    };
+    const planChanged = !svc.samePlan(requested, base);
     if (planChanged) {
       await acceptPsaForSubscription({
         accepted: req.body?.acceptPsa === true,

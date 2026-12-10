@@ -3,6 +3,7 @@ const Reservations = require("@ReservationsModel");
 const { UserReservations, CAPACITY_CONSUMING_STATUSES } = require("@UserReservationsModel");
 const { User } = require("@UserModel");
 const mongoose = require("mongoose");
+const { normalizeBookingCode } = require("@utils/bookingCodeUtil");
 const { reservationsFormatter } = require("./formaters/reservationFormetter");
 const Organizations = require("@OrganizationModel");
 const { getUserInterestsIdsForRecommendation } = require("../usersManagement/usersRepository");
@@ -1431,7 +1432,8 @@ const getUserReservations = async ({ timezone, page, limit, userId, date }) => {
 };
 
 const getUserReservationDetails = async (id) => {
-  // Frontend may send MongoDB _id or human-readable bookingId (e.g. RSV-XXXXXX)
+  // Frontend may send MongoDB _id or human-readable bookingId, with or without
+  // its prefix (RSV-XXXXXX, RSVXXXXXX or XXXXXX)
   const isObjectId =
     typeof id === "string" &&
     mongoose.Types.ObjectId.isValid(id) &&
@@ -1439,7 +1441,7 @@ const getUserReservationDetails = async (id) => {
 
   const match = isObjectId
     ? { _id: new mongoose.Types.ObjectId(id) }
-    : { bookingId: String(id).toUpperCase() };
+    : { bookingId: normalizeBookingCode(id, "RSV") };
 
   try {
     const pipeline = [

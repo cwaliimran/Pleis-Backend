@@ -296,11 +296,14 @@ function stepSourceGates() {
     "no second reservation confirmation email",
   );
   assert(
-    !ticketFinalizer.includes('kind: "ticketing_invoices"') &&
+    ticketFinalizer.includes("maybeEnqueueTicketingDocuments(order)") &&
+      readSrc(
+        "backend/commonModules/paymentsIntegrations/paymentsWebhook/services/paymentWebhookService.js",
+      ).includes('ticketingbookings: "ticketing_invoices"') &&
       readSrc("backend/staff/events/eventRepository.js").includes(
         "enqueueTicketingInvoicesOnScan",
       ),
-    "ticketing fiscal deferred to check-in scan (not payment finalizer)",
+    "ticketing confirmation + invoices enqueue at payment (check-in scan kept as fallback)",
   );
   const fiscalTimingSrc = readSrc(
     "backend/commonModules/fiscalDocuments/fiscalTiming.js",

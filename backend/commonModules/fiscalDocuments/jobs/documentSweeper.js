@@ -45,8 +45,9 @@ const PERMANENT_FAILURES = [
 const isPermanentFailure = (reason) =>
   PERMANENT_FAILURES.some((pattern) => pattern.test(String(reason || "")));
 
-/** Captured payments whose document is issued at payment. Ticketing invoices
- * are issued at the first check-in, so they are only retried (step 1). */
+/** Captured payments whose missing document is queued again here. Ticketing
+ * (issued at payment since Dec 2026) is only retried (step 1) for now: adding
+ * it would back-issue invoices for older ticket orders that were never checked in. */
 const KIND_BY_MODULE = {
   ORDERING: "ordering_confirmation",
   RESERVATION: "reservation_confirmation",

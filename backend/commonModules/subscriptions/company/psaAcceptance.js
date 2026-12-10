@@ -38,6 +38,15 @@ async function acceptPsaForSubscription({ accepted, userId, context = {}, meta =
       }),
     );
   }
+  // Same snapshot registration / re-acceptance keeps, read by Partner Dashboard → Legal.
+  const set = {};
+  rows.forEach((row) => {
+    set[`legalAcceptances.${row.documentType}`] = { version: Number(row.documentVersion), document: row.document, acceptedAt: row.acceptedAt };
+  });
+  if (Object.keys(set).length) {
+    const { User } = require("../../../models/UserModel");
+    await User.updateOne({ _id: userId }, { $set: set });
+  }
   return { accepted: rows.length };
 }
 
