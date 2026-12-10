@@ -13,6 +13,7 @@ const { getSuggestedLoyaltyClubs } = require("../../organizationProfile/organiza
 const legalService = require("../../../commonModules/legal/legalService");
 const { CONSENT_TYPES, CONSENT_ACTIONS, LOYALTY_CONSENT_VERSION, loyaltyConsentText } = require("../../../commonModules/legal/legalConstants");
 const { User } = require("../../../models/UserModel");
+const { assertModule } = require("../../../commonModules/subscriptions/company/moduleAccess");
 
 const organizerDisplayName = async (companyOrganizer) => {
   const org = await User.findById(companyOrganizer).select("companyDetails.name firstName lastName").lean();
@@ -55,6 +56,13 @@ const joinClub = async (req, res) => {
       translationKey: "loyalty_consent_required",
       data: { consentText: loyaltyConsentText(await organizerDisplayName(companyOrganizer).catch(() => "")) },
     });
+  }
+
+  // #18 module gating: no new club members without Loyalty in the Company's plan.
+  try {
+    await assertModule(companyOrganizer, "loyalty");
+  } catch (error) {
+    return sendResponse({ res, statusCode: error.statusCode || 403, translationKey: error.message, data: error.data || null });
   }
 
   try {

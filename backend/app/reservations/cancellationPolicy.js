@@ -123,7 +123,18 @@ const evaluateCancellationEligibility = (reservation, cancellationPolicy, now = 
   };
 };
 
+/**
+ * The policy that governs a reservation: the one snapshotted at booking
+ * (Monri v1.9 §7), or the venue's current one for reservations made before
+ * the snapshot existed.
+ */
+const policyForReservation = (reservation, currentPolicy) => {
+  const snap = reservation?.reservationSnapshot?.cancellationPolicy;
+  return snap && typeof snap === "object" && "status" in snap ? snap : currentPolicy || null;
+};
+
 module.exports = {
+  policyForReservation,
   NON_CANCELLABLE_STATUSES,
   getReservationStartTime,
   evaluateCancellationEligibility,

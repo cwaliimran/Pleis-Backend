@@ -27,10 +27,12 @@ function nextRefundStatus({ originalAmount, alreadyRefunded = 0, thisRefundAmoun
  * Approved only when the reply's status is "approved" (the HTTP code is not relied on).
  *
  * Returns { outcome: "approved" | "declined", response } on a definite answer.
+ * knownRefundIds: Monri ids of refunds already recorded on this payment; an
+ * answer carrying one of them (or another amount) means no new refund was made.
  * Throws with code MONRI_REFUND_UNKNOWN when the answer is unknown (timeout,
  * 5xx, Cloudflare 52x): the refund must then not be retried blind (§6.9).
  */
-async function refundViaMonri({ orderNumber, amountCents, currency = "EUR" }) {
+async function refundViaMonri({ orderNumber, amountCents, currency = "EUR", knownRefundIds = [] }) {
   const amount = String(Math.round(Number(amountCents)));
   const digest = crypto
     .createHash("sha1")
@@ -50,6 +52,14 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR" }) {
   // TCP handshake timeout / unreachable), so nothing was refunded and a retry
   // is safe. 524 (origin timed out after connecting) and no reply are unknown.
   const NOT_DELIVERED = new Set([521, 522, 523]);
+  // Network errors raised before any byte reached Monri (name lookup, refused /
+  // unreachable connection, TLS handshake): nothing was refunded, a retry is safe.
+  // Timeouts and resets after connecting stay unknown.
+  const NOT_SENT_ERRORS = new Set([
+    "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ERR_INVALID_URL",
+    "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "ERR_TLS_CERT_ALTNAME_INVALID",
+  ]);
   let response;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -64,6 +74,12 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR" }) {
         },
       );
     } catch (err) {
+      if (NOT_SENT_ERRORS.has(err.code)) {
+        const notSent = new Error(`monri_refund_not_sent: ${err.message}`);
+        notSent.code = "MONRI_REFUND_NOT_DELIVERED";
+        notSent.notSent = true;
+        throw notSent;
+      }
       const unknown = new Error(`monri_refund_no_answer: ${err.message}`);
       unknown.code = "MONRI_REFUND_UNKNOWN";
       throw unknown;
@@ -92,7 +108,17 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR" }) {
   };
   console.log("[monri-refund]", JSON.stringify({ orderNumber, ...summary }));
 
-  if (summary.status === "approved") return { outcome: "approved", response: summary };
+  if (summary.status === "approved") {
+    // Monri answers a second refund on the same order with the FIRST refund
+    // (same id, its amount): nothing new was refunded (plan 02-refunds §0).
+    const sameAmount = Number(summary.amount) === Number(amount);
+    const isRefund = !summary.transaction_type || String(summary.transaction_type).toLowerCase() === "refund";
+    const seen = summary.id != null && (knownRefundIds || []).map(String).includes(String(summary.id));
+    if (!sameAmount || !isRefund || seen) {
+      return { outcome: "declined", reason: "monri_returned_earlier_refund", response: summary };
+    }
+    return { outcome: "approved", response: summary };
+  }
   // A definite "no": status decline / invalid, or a 4xx with an error document
   // (406 Not Acceptable, 422 "Invalid order_number", …). Only 5xx / Cloudflare
   // 52x / no reply leave the outcome unknown.

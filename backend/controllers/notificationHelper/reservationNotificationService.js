@@ -60,6 +60,12 @@ const RESERVATION_NOTIFICATION_MAP = {
         : "reservation_cancelled_by_venue_body",
   },
 
+  // Monri v1.9 §6: the prepayment went back to the guest.
+  RESERVATION_REFUNDED: {
+    titleKey: "reservation_refunded_title",
+    bodyKey: "reservation_refunded_body",
+  },
+
   // Confirmed → No-show (marked by staff)
   RESERVATION_NO_SHOW: {
     titleKey: "reservation_no_show_title",

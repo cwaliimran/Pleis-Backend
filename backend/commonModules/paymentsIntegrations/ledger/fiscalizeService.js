@@ -7,6 +7,7 @@
  */
 
 const mongoose = require("mongoose");
+const { storedSplit } = require("./ledgerV17");
 const PaymentLedgerEntry = require("./PaymentLedgerEntry.model");
 const FiscalizeRun = require("./FiscalizeRun.model");
 const BillkoInvoice = require("../../fiscalDocuments/models/BillkoInvoice.model");
@@ -86,7 +87,20 @@ async function persistCommissionInvoice({
           remote?.fiscalProtectionCode || remote?.zki || remote?.ZKI || "",
         invoicePreviewLink: remote?.invoicePreviewLink || "",
         status: remote?.fiscalizationNumber ? "fiscalized" : "created",
-        rawResponse: { ...(remote || {}), products: payload.products },
+        rawResponse: {
+          ...(remote || {}),
+          products: payload.products,
+          billingInformation: payload.billingInformation,
+          payment: payload.payment,
+          note: payload.note,
+        },
+        transactionType: payload.transactionType || 0,
+        invoiceRole: payload.transactionType === 1 ? "correction" : "original",
+        // Billko §9.3 / Logging Schema v17 billko_invoice_log.
+        fiscalizeRunId: payload.meta?.fiscalizeRunId || null,
+        statementIds: payload.meta?.statementIds?.length ? payload.meta.statementIds : undefined,
+        amountDueCents: payload.meta?.amountDueCents ?? null,
+        amountRetainedCents: payload.meta?.amountRetainedCents ?? null,
         lastError: remote?.fiscalizationNumber
           ? ""
           : "invoice_created_but_not_fiscalized",
@@ -112,7 +126,7 @@ function groupCommissionByOrganizer(entries, rates) {
   for (const entry of entries) {
     const orgKey = String(entry.companyOrganizer || "");
     if (!orgKey) continue;
-    const split = splitLedgerEntry(entry, rates);
+    const split = storedSplit(entry) || splitLedgerEntry(entry, rates);
     const commissionCents = Math.max(0, Math.round(Number(split.pleisNetCents) || 0));
     // Commission invoice shows commission only — exclude gateway cost from billable
     // by using module commission = received - organizerNet - tip_pass parts.
@@ -207,6 +221,7 @@ async function fiscalizePaidOut({ actorId = null, notes = "", forceLive = false 
     try {
       payload = buildCommissionInvoicePayload({
         orderNumber,
+        fiscalizeRunId: ref,
         user,
         statementOrBatchRef: ref,
         moduleLines,

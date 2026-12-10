@@ -243,8 +243,31 @@ function isInvalidApiKeyError(error) {
   );
 }
 
+/**
+ * Billko v3.5 §13.1 failure classes.
+ *   unreachable      timeout, network, 5xx, 429      retry with backoff (queue / sweeper)
+ *   invalid_key      E01001, 401, 403                 no retry; alert operations, block the seller
+ *   unknown_product  product code without name / tax  no blind retry: the payload must be fixed
+ *   invalid_payload  other 4xx / validation errors     no retry until fixed
+ *   not_fiscalized   created without a fiscal number  never create a second invoice; alert
+ */
+function classifyBillkoError(error) {
+  if (!error) return { class: "unknown", retry: false };
+  if (error.message === "invoice_created_but_not_fiscalized") return { class: "not_fiscalized", retry: false };
+  if (isInvalidApiKeyError(error)) return { class: "invalid_key", retry: false };
+  const status = Number(error.billkoHttpStatus || error.response?.status || 0);
+  const text = `${error.message || ""} ${JSON.stringify(error.billkoResponse || "")}`.toLowerCase();
+  if (/unknown[_ ]tax|tax ?rate|uniquecode|unique code|product.*(not found|unknown|does not exist)|unknown product/.test(text)) {
+    return { class: "unknown_product", retry: false };
+  }
+  const network = ["ECONNABORTED", "ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT", "EAI_AGAIN"].includes(error.code);
+  if (network || !status || status >= 500 || status === 429 || status === 408) return { class: "unreachable", retry: true };
+  return { class: "invalid_payload", retry: false };
+}
+
 module.exports = {
   BILLKO_ERROR_INVALID_KEY,
+  classifyBillkoError,
   getBillkoBaseUrl,
   isBillkoTest,
   getCallbackUrl,

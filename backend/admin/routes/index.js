@@ -67,6 +67,9 @@ router.use("/promo-codes", require("../promoCode/promoCodeRoutes"));
 router.use("/transactions", require("../transactions/routes/unifiedTransactionsRoutes"));
 // Money transactions: one row per captured payment, from the ledger (#10, #8)
 router.use("/transaction-ledger", require("../../commonModules/paymentsIntegrations/ledger/transactionList/transactionListRoutes"));
+router.use("/module-history", require("../../commonModules/paymentsIntegrations/ledger/moduleHistory/moduleHistoryRoutes"));
+router.use("/refunds", require("../../commonModules/paymentsIntegrations/refunds/refundRoutes"));
+router.use("/company-subscriptions", require("../../commonModules/subscriptions/company/companySubscriptionRoutes").adminRouter);
 // thirdPParty
 router.use("/third-party", require("../thirdParty/thirdPartyRoutes"));
 // thirdPParty
@@ -74,7 +77,6 @@ router.use("/referrals", require("../globalLoyalty/globalReferral/globalReferral
 // thirdPParty
 router.use("/marketing", require("../marketing/marketingRoutes"));
 // thirdPParty
-router.use("/subscriptions", require("../subscriptions/subscriptionsRoutes"));
 // updates
 router.use("/updates", require("../updates/updatesRoutes"));
 router.use("/giveaways", require("../giveaways/giveawayRoutes"));

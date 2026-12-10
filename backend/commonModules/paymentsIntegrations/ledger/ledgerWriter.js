@@ -1,6 +1,15 @@
 const crypto = require("crypto");
 const PaymentLedgerEntry = require("./PaymentLedgerEntry.model");
 const PaymentAttemptLog = require("./PaymentAttemptLog.model");
+const { computePurchaseFields, purchaseEntryKey, PURCHASE_TYPE } = require("./ledgerV17");
+
+/**
+ * v17 rows that change what the CURRENT statement code could select (reservation
+ * prepayments and off-app orders as PENDING). Off until the phase-6 statement
+ * ships (plan 01 §1.4, 07 §5). With it off they are written EXCLUDED as before,
+ * but their split and payout_eligible_at are still stored.
+ */
+const ledgerV17RowsEnabled = () => String(process.env.LEDGER_V17_ROWS || "").toLowerCase() === "true";
 
 /** Gateway keeps 1% of everything Pleis receives — Pleis cost (Payout §4.1). */
 const GATEWAY_RATE = 0.01;
@@ -11,6 +20,10 @@ const EXCLUSION_REASONS = {
   ZERO_AMOUNT: "ZERO_AMOUNT",
   FREE_RESERVATION: "FREE_RESERVATION",
   OFF_APP_PAYMENT: "OFF_APP_PAYMENT",
+  // v17 machine codes (exclusion_reason). REFUNDED is retired: a refund nets out.
+  VOUCHER_FUNDED: "VOUCHER_FUNDED",
+  CHARGEBACK: "CHARGEBACK",
+  CARRY_INVOICED: "CARRY_INVOICED",
 };
 
 // Money Pleis did not collect (Payout v10 §3.7): cash, the venue's own card
@@ -71,6 +84,15 @@ function initialPayoutFields(module) {
       excludedBy: null,
     };
   }
+  if (module === "RESERVATION" && ledgerV17RowsEnabled()) {
+    // v17: the prepayment pays out on its own once the free window closes.
+    return {
+      payoutStatus: "PENDING",
+      exclusionReason: null,
+      excludedAt: null,
+      excludedBy: null,
+    };
+  }
   if (module === "RESERVATION") {
     return {
       payoutStatus: "EXCLUDED",
@@ -97,7 +119,10 @@ function initialPayoutFields(module) {
 
 function toCents(value) {
   if (value == null || value === "") return 0;
-  return Math.round(Number(value) * 100);
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  // toFixed first: 3.675 * 100 is 367.4999… in binary floating point.
+  return Math.round(Number((n * 100).toFixed(4)));
 }
 
 function gatewayCostFromReceived(amountCents) {
@@ -120,7 +145,7 @@ function buildLedgerEntryInput(event) {
   const isOffApp =
     event.paymentChannel === "offapp" ||
     (module === "ORDERING" && OFF_APP_PAYMENT_METHODS.has(method));
-  if (isOffApp) {
+  if (isOffApp && !ledgerV17RowsEnabled()) {
     payout.payoutStatus = "EXCLUDED";
     payout.exclusionReason = EXCLUSION_REASONS.OFF_APP_PAYMENT;
     payout.excludedAt = new Date();
@@ -128,14 +153,17 @@ function buildLedgerEntryInput(event) {
   }
 
   const notesParts = [event.notes || ""].filter(Boolean);
-  if (module === "RESERVATION") {
+  if (module === "RESERVATION" && !ledgerV17RowsEnabled()) {
     notesParts.push(
       "Min-spend voucher path: reservation act is not a commissioned payout line; spend enters via ordering.",
     );
   }
 
   return {
-    schemaVersion: 5,
+    schemaVersion: 17,
+    entryKey: module ? purchaseEntryKey(module, event.orderId) : undefined,
+    transactionType: PURCHASE_TYPE[module],
+    status: "completed",
     orderId: event.orderId,
     orderType,
     module,
@@ -180,9 +208,10 @@ function buildLedgerEntryInput(event) {
 }
 
 /**
- * Idempotent write on { orderId, module }.
+ * Idempotent write on entryKey (purchase:<MODULE>:<orderId>).
  * Skips unpaid / zero-amount / incomplete / free-reservation noise.
  * Existing rows are left unchanged (double webhook / finalizer safe).
+ * The v17 split is computed here once and stored (feeModel + rateResolver).
  */
 async function writePaymentLedgerEntry(event) {
   const doc = buildLedgerEntryInput(event);
@@ -199,9 +228,47 @@ async function writePaymentLedgerEntry(event) {
     return { skipped: true, reason: "zero_amount_skip" };
   }
 
+  // Stored split (v17). A failure here must never lose the capture row: the
+  // row is written without the split and the backfill script fills it later.
+  try {
+    const fields = await computePurchaseFields(doc, event.v17 || {});
+    if (fields) {
+      const { voucherFunded, ...stored } = fields;
+      Object.assign(doc, stored);
+      if (voucherFunded && doc.payoutStatus !== "EXCLUDED") {
+        doc.payoutStatus = "EXCLUDED";
+        doc.exclusionReason = EXCLUSION_REASONS.VOUCHER_FUNDED;
+        doc.excludedAt = new Date();
+        doc.excludedBy = null;
+      }
+    }
+  } catch (err) {
+    console.error("[ledger] v17 split failed, row written without it:", err.message);
+  }
+
+  // Organizer and buyer snapshots (Logging Schema v17). Never blocks the capture row.
+  if (!doc.organizerSnapshot || !doc.billingSnapshot) {
+    try {
+      const { buildPartySnapshots } = require("./partySnapshots");
+      const snaps = await buildPartySnapshots(doc);
+      if (!doc.organizerSnapshot && snaps.organizerSnapshot) doc.organizerSnapshot = snaps.organizerSnapshot;
+      if (!doc.billingSnapshot && snaps.billingSnapshot) doc.billingSnapshot = snaps.billingSnapshot;
+    } catch (err) {
+      console.error("[ledger] party snapshots failed, row written without them:", err.message);
+    }
+  }
+
+  // Matches the keyed row, or a row written before the backfill gave it a key.
+  const idFilter = {
+    $or: [
+      { entryKey: doc.entryKey },
+      { orderId: doc.orderId, module: doc.module, entryKey: { $exists: false } },
+    ],
+  };
+
   try {
     const result = await PaymentLedgerEntry.findOneAndUpdate(
-      { orderId: doc.orderId, module: doc.module },
+      idFilter,
       { $setOnInsert: doc },
       { upsert: true, new: true, includeResultMetadata: true },
     );
@@ -219,8 +286,7 @@ async function writePaymentLedgerEntry(event) {
   } catch (err) {
     if (err && err.code === 11000) {
       const entry = await PaymentLedgerEntry.findOne({
-        orderId: doc.orderId,
-        module: doc.module,
+        $or: [{ entryKey: doc.entryKey }, { orderId: doc.orderId, module: doc.module }],
       }).lean();
       return { created: false, duplicate: true, entry };
     }
@@ -350,6 +416,7 @@ async function recordPaidCaptureLedger(event) {
 }
 
 module.exports = {
+  ledgerV17RowsEnabled,
   GATEWAY_RATE,
   EXCLUSION_REASONS,
   OFF_APP_PAYMENT_METHODS,

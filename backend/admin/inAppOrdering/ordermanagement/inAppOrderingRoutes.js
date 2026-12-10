@@ -21,6 +21,8 @@ const OrdersRateLimiter = createRateLimiter("Orders");
 // router.post("/", roleMiddleware(["admin"]), OrdersRateLimiter, createOrders);
 router.get("/", roleMiddleware(["admin", "organizer"]), OrdersRateLimiter, getOrders);
 router.put("/update/:organization", roleMiddleware(["admin", "organizer"]), updateInAppOrders);
+// Reject / cancel of a paid order: the refund and the fees the organizer pays (Monri v1.9 §6)
+router.get("/:id/reject-preview", roleMiddleware(["admin", "organizer"]), OrdersRateLimiter, require("../../../commonModules/menuItemsAndOrders/orderRejectPreview").rejectPreviewHandler);
 router.put("/:id", roleMiddleware(["admin", "organizer"]), updateOrders);
 // Edit order before payment (#129, #130). update-order kept for the current
 // admin panel; it used to run the guest's update without the payment lock.

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="{{HTML_LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SUBJECT}}</title>
+</head>
+<!-- sub_email_payment_failed (Subscription spec v3.5 §8): grace days 1, 5 and 9; the
+     declined-card line only in Automatic mode. Built in the design of the confirmation
+     email until the template from the handover arrives. -->
+<body style="margin:0;padding:0;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;color:#111114">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:24px 0">
+<tr><td align="center">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;background:#ffffff;border-radius:16px;overflow:hidden">
+<tr><td style="padding:28px 32px 8px"><img src="{{LOGO_SRC}}" alt="Pleis" height="28" style="display:block;height:28px"></td></tr>
+<tr><td style="padding:8px 32px 0"><h1 style="margin:0;font-size:22px;line-height:30px">{{TITLE}}</h1></td></tr>
+<tr><td style="padding:12px 32px 0;font-size:15px;line-height:22px">{{GREETING}}</td></tr>
+<!--DECLINED_START--><tr><td style="padding:12px 32px 0;font-size:15px;line-height:22px">{{DECLINED_LINE}}</td></tr><!--DECLINED_END-->
+<tr><td style="padding:12px 32px 0;font-size:15px;line-height:22px">{{BODY}}</td></tr>
+<tr><td style="padding:20px 32px 0">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f7f7f8;border-radius:12px">
+<tr><td style="padding:14px 16px;font-size:14px;color:#55555c">{{LBL_AMOUNT}}</td><td align="right" style="padding:14px 16px;font-size:16px;font-weight:bold">€{{AMOUNT}}</td></tr>
+<tr><td style="padding:0 16px 14px;font-size:14px;color:#55555c">{{LBL_DEADLINE}}</td><td align="right" style="padding:0 16px 14px;font-size:14px;font-weight:bold">{{DEADLINE}}</td></tr>
+</table>
+</td></tr>
+<!--BUTTON_START--><tr><td style="padding:24px 32px 0"><a href="{{PAY_URL}}" style="display:inline-block;background:#111114;color:#ffffff;text-decoration:none;font-weight:bold;font-size:15px;padding:12px 22px;border-radius:999px">{{BUTTON}}</a></td></tr><!--BUTTON_END-->
+<tr><td style="padding:24px 32px 28px;font-size:12px;line-height:18px;color:#8a8a91">{{FOOTER}}</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

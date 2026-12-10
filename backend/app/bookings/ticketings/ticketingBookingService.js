@@ -9,27 +9,24 @@ const { TicketingOrders } = require("@TicketingOrdersModel");
 const { resolveTimeSensitivePricing } = require("./utils/timeSensitivePricing");
 const { Types } = require("mongoose");
 const {
-  computeTicketingServiceFeeCents,
+  computeServiceFeeCents,
   // TAX_RATE_BOOKING, // ORIGINAL 6% flat fee — restore with: taxAmount = sumOfPrices * TAX_RATE_BOOKING
+  // computeTicketingServiceFeeCents, // then: base up to 30 EUR + 8 % — withdrawn by Payout v16
 } = require("../../../config/CONSTANTS");
 const { usePromoCode } = require("../../promoCode/promoCodeRepository");
 const {
   assertOrganizerBillkoReady,
 } = require("../../../commonModules/paymentsIntegrations/billko/billkoCredentials");
 
-
-const createTicketingBookingService = async (
-  data,
-  timezone,
-  session
-) => {
-  if (!session) {
-    throw new Error("session_required");
-  }
-
+/**
+ * Price a ticket selection: validation, time-sensitive prices, fast track, and the
+ * service fee per ticket with the Company's rates (Subscription spec v3.5 §1.1).
+ * Used by the booking and by POST /quote, so the app shows what is charged.
+ */
+const priceTicketSelection = async (ticketings, timezone) => {
   /* 1️⃣ Validate tickets */
   const validationResult =
-    await validateTicketsAndQuantity(data.ticketings);
+    await validateTicketsAndQuantity(ticketings);
 
   if (!validationResult.valid) {
     const error = new Error(
@@ -40,10 +37,14 @@ const createTicketingBookingService = async (
   }
 
   /* 2️⃣ Resolve org / event */
-  const firstTicketId = data.ticketings[0].ticketId;
+  const firstTicketId = ticketings[0].ticketId;
 
   const { organizationId, companyOrganizer } =
     await getOrganizationIdFromTicketId(firstTicketId);
+
+  // The service fee buyers pay for this Company: its own values, else Price Management.
+  const { serviceFeeFor } = require("../../../commonModules/subscriptions/company/companySubscriptionService");
+  const svc = await serviceFeeFor(companyOrganizer);
 
   const eventId =
     validationResult.ticketSnapshots[0]?.snapshot?.event || null;
@@ -55,7 +56,7 @@ const createTicketingBookingService = async (
   let taxAmountCents = 0;
   const resolvedTicketData = [];
 
-  for (const t of data.ticketings) {
+  for (const t of ticketings) {
     const snap = validationResult.ticketSnapshots.find(
       ts => ts.ticketId.toString() === t.ticketId.toString()
     )?.snapshot;
@@ -73,10 +74,12 @@ const createTicketingBookingService = async (
     }
 
     sumOfPrices += ticketPrice;
-    // DOC formula per ticket: min(base, 30 EUR) + 8% of item (integer cents).
-    // ORIGINAL: taxAmount = sumOfPrices * TAX_RATE_BOOKING (6% flat on cart).
-    taxAmountCents += computeTicketingServiceFeeCents(
+    // ( rate × price + fixed ) × (1 + VAT) per ticket, the Company's rates (Payout v16 §4).
+    // ORIGINAL: taxAmount = sumOfPrices * TAX_RATE_BOOKING (6% flat on cart);
+    // then computeTicketingServiceFeeCents (base up to 30 EUR + 8 %), withdrawn by Payout v16.
+    taxAmountCents += computeServiceFeeCents(
       Math.round(Number(ticketPrice) * 100),
+      svc,
     );
 
     resolvedTicketData.push({
@@ -86,6 +89,48 @@ const createTicketingBookingService = async (
       isFastTrack: useFastTrack,
     });
   }
+
+  return {
+    organizationId,
+    companyOrganizer,
+    eventId,
+    sumOfPrices,
+    taxAmountCents,
+    resolvedTicketData,
+    validationResult,
+  };
+};
+
+/** POST /app/bookings/ticketings/quote: subtotal, service fee and total before booking. */
+const quoteTicketingBooking = async (ticketings, timezone) => {
+  const { sumOfPrices, taxAmountCents } = await priceTicketSelection(ticketings, timezone);
+  const subtotalCents = Math.round(Number(sumOfPrices) * 100);
+  return {
+    subtotal: subtotalCents / 100,
+    serviceFee: taxAmountCents / 100,
+    total: (subtotalCents + taxAmountCents) / 100,
+  };
+};
+
+const createTicketingBookingService = async (
+  data,
+  timezone,
+  session
+) => {
+  if (!session) {
+    throw new Error("session_required");
+  }
+
+  /* 1️⃣–3️⃣ Validate, resolve org / event, price (shared with the quote) */
+  const {
+    organizationId,
+    companyOrganizer,
+    eventId,
+    sumOfPrices,
+    taxAmountCents,
+    resolvedTicketData,
+    validationResult,
+  } = await priceTicketSelection(data.ticketings, timezone);
 
   /* ---------- SERVICE FEE (taxAmount) ---------- */
   const taxAmount = taxAmountCents / 100;
@@ -386,6 +431,7 @@ const updateTicketingBookingProtectionDetailsService = async (bookingId, protect
 
 module.exports = {
   createTicketingBookingService,
+  quoteTicketingBooking,
   getTicketingBookingsService,
   getTicketingBookingByIdService,
   updateTicketingBookingService,

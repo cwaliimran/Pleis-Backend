@@ -130,6 +130,17 @@ const changeReservationStatus = async ({
 
   const actor = actorId ? new mongoose.Types.ObjectId(String(actorId)) : null;
 
+  // Organizer side cancels a confirmed reservation: refund + penalty (Monri v1.9 §7).
+  // A paid one whose refund would be refused (open statement, used voucher…) stays.
+  const refundCancel = require("../paymentsIntegrations/refunds/reservationCancel");
+  const organizerCancel = via !== "scan" && refundCancel.isOrganizerCancel(existing.status, nextStatus);
+  if (organizerCancel) {
+    const refused = await refundCancel.assertCancelRefundable({ reservation: existing, actorId, via });
+    if (refused) {
+      return { ok: false, statusCode: 409, translationKey: refused.code, values: { code: refused.code, details: refused.details } };
+    }
+  }
+
   const $set = {
     status: nextStatus,
     ...buildStatusSideEffects({ reservation: existing, nextStatus, actorId: actor, via, now }),
@@ -175,6 +186,11 @@ const changeReservationStatus = async ({
     fireAndForget(recordEventCheckins(updated, now), "RESERVATION_EVENT_CHECKIN");
   }
 
+  let refund = null;
+  if (organizerCancel) {
+    refund = await refundCancel.afterOrganizerCancel({ reservation: updated, actorId, via });
+  }
+
   const action = resolveReservationTransitionAction(existing.status, nextStatus);
   if (updated.userId && action) {
     fireAndForget(
@@ -190,7 +206,7 @@ const changeReservationStatus = async ({
     );
   }
 
-  return { ok: true, reservation: updated };
+  return { ok: true, reservation: updated, refund };
 };
 
 module.exports = { changeReservationStatus };

@@ -49,6 +49,23 @@ const CORS_BRAND_ORIGINS = [
   "https://pleis.vercel.app",
 ];
 
+/**
+ * Ledger rate defaults (Logging Schema v17 rate snapshots; Subscription v3.5 §1.1).
+ * Fractions: 0.015 = 1.5 %. Order of precedence when a payment is recorded:
+ *   1. Price Management (SubscriptionSettings.commissions.processingFee, …)
+ *   2. .env: PLEIS_PROCESSING_RATE, PLEIS_GATEWAY_RATE, PLEIS_RESERVATION_COMMISSION,
+ *      PLEIS_RESERVATION_FLOOR_CENTS, PLEIS_RESERVATION_CAP_CENTS
+ *   3. these constants
+ * The gateway rate can also be versioned in the psp_rate collection (PspRate model).
+ */
+const LEDGER_RATE_DEFAULTS = {
+  processingRate: 0.015, // processing fee, ordering + reservations, on the captured amount
+  gatewayRate: 0.01, // Monri retention, Pleis cost
+  reservationCommission: 0,
+  reservationFloorCents: 0,
+  reservationCapCents: null, // null = no cap
+};
+
 /** Default allowlist for createAdmin when ADMIN_SIGNUP_ALLOWED_IPS is unset. */
 const ADMIN_SIGNUP_ALLOWED_IPS = ["127.0.0.1", "::1"];
 
@@ -172,18 +189,33 @@ function computeTicketingServiceFeeCents(itemPriceCents) {
   return base + percent;
 }
 
+/**
+ * Ticketing service fee per ticket (Subscription spec v3.5 §1.1; Payout v16 §4, which
+ * withdraws the "base up to 30 EUR + 8 %" wording): ( rate × ticket price + fixed ) × (1 + VAT),
+ * shown to the buyer gross. svc = { rate (%), fix (EUR), vat (%) } — the Company's own values,
+ * else Price Management. Integer cents, half up.
+ */
+function computeServiceFeeCents(itemPriceCents, svc = {}) {
+  const price = Math.max(0, Math.round(Number(itemPriceCents) || 0));
+  if (price <= 0) return 0;
+  const netCents = Math.round((Number(svc.rate || 0) / 100) * price + Number(svc.fix || 0) * 100 + 1e-9);
+  return Math.round(netCents * (1 + Number(svc.vat || 0) / 100) + 1e-9);
+}
+
 function computeTicketingServiceFeeEur(itemPriceEur) {
   const cents = Math.round(Number(itemPriceEur || 0) * 100);
   return computeTicketingServiceFeeCents(cents) / 100;
 }
 
 module.exports = {
+  LEDGER_RATE_DEFAULTS,
   // TAX_RATE_BOOKING, // ORIGINAL 6% — commented; use SERVICE_FEE_* + computeTicketingServiceFee*
   SERVICE_FEE_BASE_CENTS,
   SERVICE_FEE_BASE_CAP_CENTS,
   SERVICE_FEE_RATE,
   computeTicketingServiceFeeCents,
   computeTicketingServiceFeeEur,
+  computeServiceFeeCents,
   TAX_RATE_RESERVATION,
   BYPASS_RESERVATION_PAYMENT,
 

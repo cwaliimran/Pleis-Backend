@@ -9,7 +9,10 @@ const {
 const BILLKO_TZ = "Europe/Zagreb";
 
 const InvoiceFormat = { A4Paper: 3 };
-const InvoiceType = { Normal: 0, Electronic: 2 };
+// Billko §11.2: type 0 Normal, 1 Proforma, 2 Copy, 3 Training; production always 0.
+// The B2B eRačun route is Billko open item 2 (§15): until it is confirmed, B2B
+// invoices go as type 0 with buyer type 2 + OIB and createOrUpdateOrganizationCustomer.
+const InvoiceType = { Normal: 0, Proforma: 1, Copy: 2, Training: 3 };
 const TransactionType = { Sale: 0, Refund: 1 };
 const ProductType = { Service: 1, Ticket: 4 };
 const PaymentType = {
@@ -26,8 +29,14 @@ function toGross(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
 }
 
+/**
+ * The one place Billko dates are formatted (§11.4). The test host (8 Dec 2026)
+ * rejects dd.MM.yyyyTHH:mm:ss with "not in a supported DateTimeOffset format";
+ * it takes ISO 8601 with the offset, which is also what it returns
+ * (dateAndTimeOfIssue "2026-12-08T06:30:24+01:00").
+ */
 function formatBillkoDate(date = new Date()) {
-  return moment(date).tz(BILLKO_TZ).format("DD.MM.YYYYTHH:mm:ss");
+  return moment(date).tz(BILLKO_TZ).format("YYYY-MM-DDTHH:mm:ssZ");
 }
 
 function splitStreet(fullAddress = "") {
@@ -58,6 +67,18 @@ function countryCode(country) {
 function mapGatewayPaymentType(paymentMethod) {
   if (paymentMethod === "cash") return PaymentType.Cash;
   return PaymentType.Card;
+}
+
+/**
+ * Billko §11.3 for the guest-facing Pleis invoices (ticket, service fee, cancel
+ * fee): card, Apple Pay, Google Pay → 2 Card; KEKS Pay, Aircash and anything
+ * else captured through Pleis (voucher, mixed) → 0 Other.
+ */
+function paymentTypeForMethod(paymentMethod) {
+  const m = String(paymentMethod || "").toLowerCase();
+  if (["card", "applepay", "googlepay", "apple_pay", "google_pay"].includes(m)) return PaymentType.Card;
+  if (m === "cash") return PaymentType.Cash;
+  return PaymentType.Other;
 }
 
 function trimName(value) {
@@ -203,14 +224,21 @@ function buildPartialRefundInvoicePayload({
   });
 }
 
+/**
+ * Issue time of the invoice a correction refers to, as Billko recorded it. The
+ * create response has no issue time: refundDocuments reads it with GET
+ * /invoices/{id} and stores it in rawResponse.dateAndTimeOfIssue first. The
+ * local createdAt (seconds later) is the last resort.
+ */
 function resolveReferentDocumentDT(invoice = {}) {
   const raw = invoice.rawResponse || {};
-  return (
-    raw.dateAndTimeOfIssue ||
-    raw.dateOfIssue ||
-    raw.DateAndTimeOfIssue ||
-    (invoice.createdAt ? formatBillkoDate(invoice.createdAt) : formatBillkoDate())
-  );
+  const recorded = raw.dateAndTimeOfIssue || raw.DateAndTimeOfIssue || raw.dateOfIssue;
+  if (recorded) {
+    // Old rows may hold dd.MM.yyyyTHH:mm:ss; Billko takes ISO 8601 with offset.
+    const legacy = moment.tz(String(recorded), "DD.MM.YYYYTHH:mm:ss", true, BILLKO_TZ);
+    return legacy.isValid() ? formatBillkoDate(legacy.toDate()) : String(recorded);
+  }
+  return formatBillkoDate(invoice.createdAt || new Date());
 }
 
 /** Full ticket storno when refund covers the ticket invoice amount (fee kept separately). */
@@ -309,6 +337,7 @@ module.exports = {
   splitStreet,
   countryCode,
   mapGatewayPaymentType,
+  paymentTypeForMethod,
   isPlaceholderPersonName,
   personNameFromParts,
   buildBillingInformation,

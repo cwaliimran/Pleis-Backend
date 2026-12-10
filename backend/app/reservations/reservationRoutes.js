@@ -7,6 +7,7 @@ const {
   transferReservation,
   acceptReservationChange,
   cancelReservation,
+  getCancelPreview,
   getReservationSlots,
   getTodayReservationVoucher,
 } = require("./reservationController");
@@ -65,6 +66,7 @@ router.get("/all", auth, getUserReservations);
 
 //reservation changes and refunds processing
 router.post("/:id/accept-change", auth, acceptReservationChange);
+router.get("/:id/cancel-preview", auth, apiRateLimiterDetails, getCancelPreview);
 router.post("/:id/cancel", auth, cancelReservation);
 // router.post("/:id/process-refund", auth, roleMiddleware("admin"), processRefund);
 

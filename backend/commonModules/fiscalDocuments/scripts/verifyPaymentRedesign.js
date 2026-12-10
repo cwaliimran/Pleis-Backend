@@ -244,7 +244,8 @@ function stepSourceGates() {
   const ordering = extractFn(docSrc, "issueOrderingConfirmation");
   const reservation = extractFn(docSrc, "issueReservationConfirmation");
   const ticketing = extractFn(docSrc, "issueTicketingInvoices");
-  const handle = extractFn(docSrc, "handleSuccessfulPayment");
+  // handleSuccessfulPayment records document_status around runDocumentJob, which dispatches by kind.
+  const handle = extractFn(docSrc, "runDocumentJob");
   const menuFinalizer = readSrc(
     "backend/commonModules/paymentsIntegrations/dummyChargeForTesting/orderFinalizers/menuOrderFinalizerService.js",
   );
@@ -295,11 +296,14 @@ function stepSourceGates() {
     "no second reservation confirmation email",
   );
   assert(
-    !ticketFinalizer.includes('kind: "ticketing_invoices"') &&
+    ticketFinalizer.includes("maybeEnqueueTicketingDocuments(order)") &&
+      readSrc(
+        "backend/commonModules/paymentsIntegrations/paymentsWebhook/services/paymentWebhookService.js",
+      ).includes('ticketingbookings: "ticketing_invoices"') &&
       readSrc("backend/staff/events/eventRepository.js").includes(
         "enqueueTicketingInvoicesOnScan",
       ),
-    "ticketing fiscal deferred to check-in scan (not payment finalizer)",
+    "ticketing confirmation + invoices enqueue at payment (check-in scan kept as fallback)",
   );
   const fiscalTimingSrc = readSrc(
     "backend/commonModules/fiscalDocuments/fiscalTiming.js",
@@ -739,8 +743,8 @@ function stepRefundAndFields() {
   assert(
     resolveReferentDocumentDT({
       rawResponse: { dateAndTimeOfIssue: "01.01.2026T12:00:00" },
-    }) === "01.01.2026T12:00:00",
-    "referentDocumentDT resolved from original invoice",
+    }) === "2026-01-01T12:00:00+01:00",
+    "referentDocumentDT resolved from original invoice (legacy dd.MM.yyyy converted to ISO 8601, §11.4)",
   );
 
   const stornoFn = extractFn(
@@ -812,7 +816,7 @@ function stepRefundAndFields() {
   const payload = buildSubscriptionInvoicePayload({
     transaction: {
       orderNumber: "sub-dummy-1",
-      amount: 99,
+      amount: 9900, // MonriTransaction.amount is in cents
       paymentMethod: "card",
       subscriptionTypes: ["ordering", "reservations"],
     },
@@ -820,11 +824,13 @@ function stepRefundAndFields() {
       email: "pleis-dummy-org@example.invalid",
       firstName: "Org",
       lastName: "Dummy",
-      companyDetails: { name: "Dummy Org d.o.o.", oib: "11111111111" },
+      companyDetails: { name: "Dummy Org d.o.o.", oib: "34839111725" },
     },
     organization: { basicInfo: { name: "Dummy Org" } },
   });
-  assert(payload.type === InvoiceType.Electronic, "subscription eRačun is type 2");
+  // Billko §11.2: type 2 is "Copy"; production invoices are type 0.
+  assert(payload.type === InvoiceType.Normal, "subscription invoice is type 0 (Normal)");
+  assert(payload.payment[0].amount === 99, "subscription amount read from cents (9900 → 99.00)");
   assert(payload.createOrUpdateOrganizationCustomer === true, "creates org customer");
   assert(
     payload.products[0].taxRateLabels[0] === "Tg4",
@@ -839,7 +845,13 @@ function stepRefundAndFields() {
     tipAmount: 1.5,
     paymentStatus: "paid",
   });
-  assert(ledger.schemaVersion === 5 && ledger.amountCents === 1250, "ledger v5 writer");
+  // Logging Schema v17: rows carry schemaVersion 17 and a purchase entryKey.
+  assert(ledger.schemaVersion === 17 && ledger.amountCents === 1250, "ledger v17 writer");
+  assert(
+    ledger.entryKey === "purchase:ORDERING:000000000000000000000001" &&
+      ledger.transactionType === "ordering_purchase",
+    "ledger v17 entryKey + transactionType",
+  );
   assert(ledger.tipAmountCents === 150, "ledger stores tip cents");
   assert(ledger.payoutStatus === "PENDING", "ordering capture is PENDING");
   assert(ledger.fiscalizationStatus === "NOT_FISCALIZED", "fiscalization default");
@@ -1302,10 +1314,17 @@ function stepServiceFeeFormula() {
   const bookingSrc = readSrc(
     "backend/app/bookings/ticketings/ticketingBookingService.js",
   );
+  // Payout v16 §4 withdrew "base up to 30 EUR + 8 %": the fee is ( rate × price + fixed ) × (1 + VAT),
+  // per Company (Subscription spec v3.5 §1.1). The old helper stays for reference only.
+  const { computeServiceFeeCents } = require("../../../config/CONSTANTS");
   assert(
-    bookingSrc.includes("computeTicketingServiceFeeCents") &&
-      bookingSrc.includes("TAX_RATE_BOOKING"),
-    "ticketing booking uses DOC fee with 6% restore comment",
+    computeServiceFeeCents(2000, { rate: 3, fix: 0.7, vat: 25 }) === 163,
+    "service fee (3 % + 0.70) + 25 % VAT on 20.00 → 1.63 (Payout v16 worked example)",
+  );
+  assert(computeServiceFeeCents(0, { rate: 3, fix: 0.7, vat: 25 }) === 0, "zero price → zero fee");
+  assert(
+    bookingSrc.includes("computeServiceFeeCents") && bookingSrc.includes("serviceFeeFor"),
+    "ticketing booking prices the service fee with the Company's rates",
   );
 }
 

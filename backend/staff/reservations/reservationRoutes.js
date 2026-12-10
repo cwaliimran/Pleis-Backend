@@ -16,6 +16,9 @@ router.post("/", auth, createReservation);
 // router.get("/", auth, getReservations);
 router.get("/user", auth, getUserBookingsByDate);
 
+// What cancelling a confirmed reservation costs (refund, fees, penalty)
+router.get("/:id/cancel-preview", auth, require("../../commonModules/reservations/reservationCancelPreviewRoute").cancelPreviewHandler);
+
 // Cancel a Reservation
 router.put("/:id", auth, updateReservationStatus);
 

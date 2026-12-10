@@ -358,14 +358,29 @@ async function confirmOffAppBatch(idOrRef, { actorId, forceLive = false } = {}) 
       continue;
     }
 
-    const payload = buildCommissionInvoicePayload({
-      orderNumber,
-      user,
-      statementOrBatchRef: batch.batchReference,
-      moduleLines: Object.entries(group.byModule).map(
-        ([module, commissionCents]) => ({ module, commissionCents }),
-      ),
-    });
+    let payload;
+    try {
+      payload = buildCommissionInvoicePayload({
+        orderNumber,
+        user,
+        statementOrBatchRef: batch.batchReference,
+        moduleLines: Object.entries(group.byModule).map(
+          ([module, commissionCents]) => ({ module, commissionCents }),
+        ),
+      });
+    } catch (err) {
+      // e.g. billko_buyer_oib_invalid (Billko §9.1): this organizer is blocked, the others go on.
+      await PaymentLedgerEntry.updateMany(
+        { _id: { $in: group.entryIds } },
+        { $set: { offAppFiscalizationStatus: "FISCALIZATION_FAILED" } },
+      );
+      organizerResults.push({
+        companyOrganizerId: group.companyOrganizerId,
+        failed: true,
+        reason: err.message,
+      });
+      continue;
+    }
 
     if (!live) {
       await PaymentLedgerEntry.updateMany(

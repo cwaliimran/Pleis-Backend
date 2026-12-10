@@ -18,6 +18,8 @@ router.use(auth);
 const requireAppUser = roleMiddleware(["user"]);
 
 router.post("/transfer", requireAppUser, transferTicketingBooking); //transfer booking ownership to another user
+// Price of a selection (service fee included) for the checkout screen.
+router.post("/quote", requireAppUser, require("./ticketingBookingController").quoteTicketingBookingController);
 router.post("/", requireAppUser, createTicketingBooking);
 router.get("/", getTicketingBookings);
 router.get("/:id", getTicketingBookingById);

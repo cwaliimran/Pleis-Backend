@@ -37,6 +37,13 @@ const getReservationPreferencesForApp = async (req, res) => {
       preferences.isReservationEnabled = false;
       preferences.reservationUnavailableReason = "no_active_reservation_types";
     }
+    // #18 module gating: Reservations not in the Company's plan → not offered to guests.
+    const { hasModule, companyOfOrganization } = require("../../../commonModules/subscriptions/company/moduleAccess");
+    const companyId = doc?.companyOrganizer || doc?.reservationPreferences?.companyOrganizer || (await companyOfOrganization(organization));
+    if (companyId && !(await hasModule(companyId, "reservations"))) {
+      preferences.isReservationEnabled = false;
+      preferences.reservationUnavailableReason = "module_not_in_plan";
+    }
     return sendResponse({
       res,
       statusCode: 200,

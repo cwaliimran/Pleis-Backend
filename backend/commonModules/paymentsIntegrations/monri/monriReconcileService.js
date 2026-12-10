@@ -12,6 +12,7 @@ const monriRepository = require("./monriRepository");
 const { verifyTransaction } = require("./monriService");
 const {
   isApprovedMonriResponse,
+  isRefundMonriResponse,
   isDeclinedMonriResponse,
 } = require("./monriSuccessGuard");
 const {
@@ -60,8 +61,10 @@ function applyRemoteFields(remote) {
 }
 
 async function fulfillIfSupported(tx, remote, status) {
-  // Subscription / transfer have a different finalizer; only persist Monri status.
-  if (tx.orderType === "subscription" || tx.orderType === "tickettransfer") {
+  // Ticket transfer has a different finalizer; only persist Monri status. A subscription
+  // payment runs its finalizer (company subscription, ledger row, invoice) through
+  // fulfillMonriRedirectPayment like a browser return would.
+  if (tx.orderType === "tickettransfer") {
     return { handled: true, reason: "status_only" };
   }
   return fulfillMonriRedirectPayment({
@@ -81,12 +84,36 @@ async function reconcileOne(tx, { settleDeclines = true } = {}) {
     return "pending";
   }
 
+  // A refund answer describes the refund, not the purchase: never fulfil or fail on it.
+  if (isRefundMonriResponse(remote)) {
+    console.error(`[payment-reconcile] ${tx.orderNumber}: Monri's latest transaction is a refund; left for review`);
+    return "error";
+  }
+
   if (isApprovedMonriResponse(remote)) {
     if (!amountsMatch(remote.amount, tx.amount)) {
       console.error(
         `[payment-reconcile] amount mismatch ${tx.orderNumber}: monri=${remote.amount} local=${tx.amount}`,
       );
-      return "error";
+      // Refund the unexpected money (duplicate_or_mismatch); fulfil only when Monri
+      // captured at least the expected amount (refunds/mismatchedCapture.js).
+      const { handleMismatchedCapture } = require("../refunds/mismatchedCapture");
+      // Refund already started on an earlier run: only the fulfilment may be left to do.
+      const handled = tx.mismatchHandledAt
+        ? { action: Number(remote.amount) > Number(tx.amount) ? "fulfil_and_refund_extra" : "refund_all" }
+        : await handleMismatchedCapture({ tx, remoteAmount: remote.amount }).catch((err) => {
+            console.error(`[payment-reconcile] mismatch refund ${tx.orderNumber}:`, err.message);
+            return { action: "skipped" };
+          });
+      if (handled.action !== "fulfil_and_refund_extra") return handled.action === "refund_all" ? "mismatch_refunded" : "error";
+      const fulfilled = await fulfillIfSupported(tx, { ...remote, amount: tx.amount }, "paid");
+      if (!fulfilled?.handled && fulfilled?.reason !== "duplicate event") {
+        console.error(`[payment-reconcile] fulfill skipped ${tx.orderNumber}:`, fulfilled?.reason || "unknown");
+        return "error";
+      }
+      await monriRepository.updateTransaction(tx.orderNumber, { status: "paid", ...applyRemoteFields(remote) });
+      console.log(`[payment-reconcile] fulfilled ${tx.orderNumber}; extra capture refunded`);
+      return "fulfilled";
     }
     if (!currenciesMatch(remote.currency, tx.currency)) {
       console.error(

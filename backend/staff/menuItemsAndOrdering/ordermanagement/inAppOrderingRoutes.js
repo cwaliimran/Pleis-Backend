@@ -14,6 +14,8 @@ const OrdersRateLimiter = createRateLimiter("OrdersOfCustomers");
 
 // router.post("/", roleMiddleware(["admin"]), OrdersRateLimiter, createOrders);
 router.get("/", OrdersRateLimiter, getOrders);
+// Reject / cancel of a paid order: the refund and the fees (Monri v1.9 §6)
+router.get("/:id/reject-preview", OrdersRateLimiter, require("../../../commonModules/menuItemsAndOrders/orderRejectPreview").rejectPreviewHandler);
 router.put("/:id/edit", editOrderFromStaffApp); // Edit order before payment (#129, #130)
 router.put("/:id", updateOrders);
 router.post("/status", updateIsOrderingEnabled);

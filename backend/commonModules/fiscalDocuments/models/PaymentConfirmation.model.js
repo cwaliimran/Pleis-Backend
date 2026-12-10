@@ -53,6 +53,16 @@ const paymentConfirmationSchema = new mongoose.Schema(
       ref: "PaymentConfirmation",
       default: null,
     },
+    // Cancellation confirmation: the reverse ledger row it documents (Billko
+    // §13.2: the reference of a storno is the reverse row, so a retried refund
+    // never issues a second one). null on payment confirmations and on
+    // cancellations issued before phase 4 (one per original).
+    reverseEntryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "PaymentLedgerEntry",
+      default: null,
+    },
+    refundNumber: { type: String, default: null },
     pdfStorageKey: { type: String, default: "" },
     pdfFileUrl: { type: String, default: "" },
     htmlStorageKey: { type: String, default: "" },
@@ -69,15 +79,34 @@ const paymentConfirmationSchema = new mongoose.Schema(
       enum: ["pending", "sent", "delivered", "bounced"],
       default: "pending",
     },
+    // Explicit resends from the admin panel or the app (Billko §8.6, #36, #72).
+    resends: [
+      {
+        _id: false,
+        at: { type: Date, default: Date.now },
+        actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        actorRole: { type: String, default: null },
+        channel: { type: String, default: null }, // admin | organizer | app
+        to: { type: String, default: null },
+        messageId: { type: String, default: null },
+        deliveryStatus: { type: String, default: null },
+        ok: { type: Boolean, default: false },
+        error: { type: String, default: null },
+      },
+    ],
   },
   { timestamps: true },
 );
 
 paymentConfirmationSchema.index({ orderId: 1, module: 1 });
+// One payment confirmation per order, and one cancellation per reverse row.
+// Replaces { orderId, module, cancelsConfirmationId } (one cancellation per
+// original): scripts/migrateFiscalDocumentsPhase4.js drops the old index.
 paymentConfirmationSchema.index(
-  { orderId: 1, module: 1, cancelsConfirmationId: 1 },
-  { unique: true },
+  { orderId: 1, module: 1, cancelsConfirmationId: 1, reverseEntryId: 1 },
+  { unique: true, name: "order_cancel_reverse_unique" },
 );
+paymentConfirmationSchema.index({ "resends.messageId": 1 }, { sparse: true });
 paymentConfirmationSchema.index({ customerEmail: 1, confirmationNumber: 1 });
 
 module.exports = mongoose.model(

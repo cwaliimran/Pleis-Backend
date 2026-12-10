@@ -2,6 +2,19 @@
 const express = require("express");
 const router = express.Router();
 
+// #18 module gating: without Loyalty in the Company's plan, existing loyalty data stays
+// readable and editable, but nothing new is created (rewards, challenges, promotions,
+// collaborations, referral programme) and no points are gifted.
+const { requireModule } = require("../../commonModules/subscriptions/company/moduleAccess");
+// The sub-routers authenticate themselves, so the gate runs auth first to know the Company.
+const auth = require("../../middlewares/authMiddleware");
+const CREATE_PATHS = /^\/(challenges|promotions|rewards|club-collaborations|referral|club-members\/gift-points)\/?$/;
+const requireLoyalty = requireModule("loyalty");
+router.use((req, res, next) => {
+  if (req.method !== "POST" || !CREATE_PATHS.test(req.path)) return next();
+  return auth(req, res, () => requireLoyalty(req, res, next));
+});
+
 // Import individual route modules
 // TODO enable when settings are ready
 router.use("/dashboard", require("../loyalty/dashboard/dashboardsRoutes"));

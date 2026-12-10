@@ -83,6 +83,13 @@ const ticketingBookingSchema = new mongoose.Schema(
             index: true,
         },
 
+        // Set when the ticket's price was refunded (the booking is cancelled at the same time).
+        refund: {
+            number: { type: String, default: null },
+            attemptId: { type: mongoose.Schema.Types.ObjectId, default: null },
+            refundedAt: { type: Date, default: null },
+        },
+
 
         checkInHistory: {
             type: [
@@ -131,6 +138,9 @@ ticketingBookingSchema.index({
     "ticket.snapshot.event": 1,
     status: 1,
 });
+
+// Module pages (Ticketing history): the scope's tickets, newest first.
+ticketingBookingSchema.index({ organization: 1, createdAt: -1 });
 
 
 const TicketingBookings = mongoose.model("TicketingBookings", ticketingBookingSchema);

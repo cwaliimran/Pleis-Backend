@@ -1,22 +1,25 @@
 /**
- * Transaction list on the payment ledger (Requirement Set #10, #8).
+ * Transaction list on the payment ledger (Requirement Set v13.13 P2: #1–#4,
+ * #8, #9, #10, #124, #127; Transaction Module Filters v5; prototype v12.8).
  *
- * #10  One row per captured payment. The source is PaymentLedgerEntry, which is
- *      written only on a paid capture and is unique on (orderId, module): a
- *      pending, failed or abandoned Monri attempt never produces a row.
+ * #10  One row per money event. The source is PaymentLedgerEntry, written on a
+ *      paid capture only (unique entryKey): a pending, failed or abandoned
+ *      Monri attempt never produces a row.
+ *      Money is the split STORED on the row at write time (Logging Schema v17;
+ *      feeModel.js), so the list, the export and the statement agree to the
+ *      cent and an old row never moves when a rate changes. Rows written before
+ *      the v17 backfill fall back to a split computed now (flagged).
  * #8   Two visibilities. An organizer never receives the service fee, the
- *      gateway cost or rate, Pleis net, or a ticketing service-fee invoice, and
- *      the Company / Country scope is not theirs to choose (Filters v5 §2.5).
- *      Commission rate and amount stay visible (they come out of the
- *      organizer's money). The same rules apply to the CSV export.
- *
- * Money is computed with the payout statement's own split (commissionSplit),
- * so the list, the export and the statement agree to the cent.
+ *      gateway cost or rate, Pleis net / Pleis gross, a ticketing service-fee or
+ *      cancel-fee invoice, or the Company / Country scope (Filters v5 §2.5).
+ *      Commission and processing fee stay visible: they come out of the
+ *      organizer's money. The same rules apply to the CSV export.
  */
 const mongoose = require("mongoose");
 const PaymentLedgerEntry = require("../PaymentLedgerEntry.model");
-const { splitLedgerEntry } = require("../commissionSplit");
-const { loadCommissionRates } = require("../statementService");
+const { storedSplit, PURCHASE_TYPE } = require("../ledgerV17");
+const feeModel = require("../feeModel");
+const { resolveRates } = require("../rateResolver");
 const {
   buildPaymentMethodLabel,
   METHOD_LABEL,
@@ -34,19 +37,53 @@ const CATEGORY_MODULE = Object.fromEntries(
   Object.entries(MODULE_CATEGORY).map(([m, c]) => [c, m]),
 );
 
-// Date basis → ledger column (prototype v12.2 "Date basis" select).
+// Date basis → ledger column (prototype v12.8 "Date basis"; Filters v5 §2.3).
+// document_generated_at is resolved through the document tables.
 const DATE_BASIS_FIELD = {
   captured_at: "capturedAt",
   created_at: "createdAt",
   updated_at: "updatedAt",
+  payout_eligible_at: "payoutEligibleAt",
   settled_at: "payoutPaidAt",
   fiscalized_at: "fiscalizedAt",
   excluded_at: "excludedAt",
 };
 
-const SA_ONLY_INVOICE_KINDS = new Set(["service_fee"]);
+// Filter value (prototype, Logging Schema names) → stored ledger paymentMethod.
+const PAYMENT_METHOD_VALUES = {
+  card: ["card"],
+  apple_pay: ["applePay"],
+  google_pay: ["googlePay"],
+  cash: ["cash"],
+  organizer_pos: ["cardTerminal", "pos", "other", "external"],
+  voucher: ["voucher"],
+};
 
-const centsToEuro = (cents) => Math.round(Number(cents) || 0) / 100;
+const SA_ONLY_INVOICE_KINDS = new Set(["service_fee", "cancel_fee"]);
+// Invoice role filter (prototype v12.8) → BillkoInvoice.kind
+const INVOICE_ROLE_KINDS = {
+  ticketing_service_fee: ["service_fee"],
+  ticketing_tickets: ["tickets", "ticket"],
+  subscription: ["subscription", "subscription_refund"],
+  commission: ["commission"],
+  // Phase 5: ticket storno / correction are the refund documents of a ticket invoice.
+  refund_storno: ["refund_storno", "storno", "ticket_storno", "ticket_correction", "subscription_refund"],
+  cancel_fee: ["cancel_fee"],
+};
+
+const EXCLUSION_LABEL = {
+  RESERVATION_ACT_NOT_COMMISSIONED: "Reservation prepayment (pre-v17 rule)",
+  SUBSCRIPTION_NOT_ORGANIZER_PAYOUT: "Subscription — Pleis revenue",
+  OFF_APP_PAYMENT: "Paid at the venue (off-app batch)",
+  VOUCHER_FUNDED: "VOUCHER_FUNDED — paid out at the reservation",
+  CHARGEBACK: "CHARGEBACK",
+  CARRY_INVOICED: "CARRY_INVOICED",
+  ZERO_AMOUNT: "Zero amount",
+  FREE_RESERVATION: "Free reservation",
+};
+
+const centsToEuro = (cents) => (cents == null ? null : Math.round(Number(cents) || 0) / 100);
+const ratePct = (rate) => (rate == null ? null : Math.round(Number(rate) * 1000000) / 10000);
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const toList = (v) =>
   v === undefined || v === null || v === ""
@@ -54,18 +91,77 @@ const toList = (v) =>
     : (Array.isArray(v) ? v : String(v).split(","))
         .map((x) => String(x).trim())
         .filter(Boolean);
+const isAny = (v) => v === undefined || v === null || v === "" || v === "any";
 
 const parseDate = (v) => {
   if (!v) return null;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
 };
+const euroParamToCents = (v) => {
+  if (v === undefined || v === null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+};
 
 const fullName = (u) =>
   u ? `${u.firstName || ""} ${u.lastName || ""}`.trim() || u.username || "" : "";
 
+const zagrebShort = (d) => {
+  if (!d) return null;
+  const dt = new Date(d);
+  if (Number.isNaN(dt.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Zagreb",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(dt);
+  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}`;
+};
+const fmtEur = (cents) => `€${(Math.abs(Math.round(Number(cents) || 0)) / 100).toFixed(2)}`;
+
 /* ------------------------------------------------------------------ query */
 
+function rangeClause(field, query, minKey, maxKey) {
+  const min = euroParamToCents(query[minKey]);
+  const max = euroParamToCents(query[maxKey]);
+  if (min == null && max == null) return null;
+  const r = {};
+  if (min != null) r.$gte = min;
+  if (max != null) r.$lte = max;
+  return { [field]: r };
+}
+
+function triState(v) {
+  return v === "yes" ? true : v === "no" ? false : null;
+}
+
+async function orderIdsWithDocuments({ from, to, invoiceKinds }) {
+  const PaymentConfirmation = require("../../../fiscalDocuments/models/PaymentConfirmation.model");
+  const BillkoInvoice = require("../../../fiscalDocuments/models/BillkoInvoice.model");
+  const range = {};
+  if (from) range.$gte = from;
+  if (to) range.$lte = to;
+  const created = from || to ? { createdAt: range } : {};
+  const [conf, inv] = await Promise.all([
+    invoiceKinds ? [] : PaymentConfirmation.find(created).select("orderId").limit(50000).lean(),
+    BillkoInvoice.find({ ...created, ...(invoiceKinds ? { kind: { $in: invoiceKinds } } : {}) })
+      .select("orderId")
+      .limit(50000)
+      .lean(),
+  ]);
+  return [...conf, ...inv].map((d) => d.orderId).filter(Boolean);
+}
+
+/**
+ * Mongo filter for scope + every filter of the list (Filters v5, prototype v12.8).
+ * Unknown / unsupported parameters are ignored here and reported in meta.
+ */
 async function buildMatch(scope, query = {}) {
   const and = [];
 
@@ -81,8 +177,16 @@ async function buildMatch(scope, query = {}) {
       });
     }
     and.push({ $or: or });
-  } else if (scope.organizations) {
-    and.push({ organization: { $in: scope.organizations } });
+  } else {
+    if (scope.organizations) and.push({ organization: { $in: scope.organizations } });
+    const company = query.company || query.companyOrganizer;
+    if (!isAny(company) && ObjectId.isValid(String(company))) {
+      and.push({ companyOrganizer: new ObjectId(String(company)) });
+    }
+  }
+  const organization = query.organization;
+  if (!isAny(organization) && ObjectId.isValid(String(organization)) && !scope.organizations) {
+    and.push({ organization: new ObjectId(String(organization)) });
   }
 
   const modules = toList(query.module || query.category)
@@ -90,39 +194,179 @@ async function buildMatch(scope, query = {}) {
     .filter((m) => MODULE_CATEGORY[m]);
   if (modules.length) and.push({ module: { $in: modules } });
 
-  const payoutStatuses = toList(query.payoutStatus || query.settlementStatus);
+  const types = toList(query.transactionType);
+  if (types.length) {
+    // Rows written before v17 have no transactionType: match them by module.
+    const legacy = Object.entries(PURCHASE_TYPE)
+      .filter(([, t]) => types.includes(t))
+      .map(([m]) => m);
+    and.push({
+      $or: [
+        { transactionType: { $in: types } },
+        ...(legacy.length ? [{ transactionType: { $exists: false }, module: { $in: legacy } }] : []),
+      ],
+    });
+  }
+
+  const statuses = toList(query.status);
+  if (statuses.length) {
+    const or = [{ status: { $in: statuses } }];
+    if (statuses.includes("completed")) or.push({ status: { $exists: false } });
+    // Not a v17 status: an original that stays completed while reverse rows
+    // cover part of it (v17 status note). Shown as its own chip in the prototype.
+    if (statuses.includes("partially_refunded")) {
+      or.push({ status: { $ne: "refunded" }, refundedBaseCents: { $gt: 0 } });
+    }
+    and.push({ $or: or });
+  }
+
+  if (query.refundRelationship === "is_refund") {
+    and.push({ transactionType: { $regex: /_refund$/ } });
+  } else if (query.refundRelationship === "is_refunded") {
+    and.push({ $or: [{ refundedBaseCents: { $gt: 0 } }, { status: "refunded" }] });
+  } else if (query.refundRelationship === "unrelated") {
+    and.push({
+      transactionType: { $not: /_refund$/ },
+      status: { $ne: "refunded" },
+      $or: [{ refundedBaseCents: { $in: [0, null] } }, { refundedBaseCents: { $exists: false } }],
+    });
+  }
+
+  const payoutStatuses = toList(query.payoutStatus || query.settlementStatus).map((s) =>
+    s === "SETTLED" ? "PAID" : s,
+  );
   if (payoutStatuses.length) and.push({ payoutStatus: { $in: payoutStatuses } });
+
+  const tracks = toList(query.track || query.paymentChannel || query.settlementTrack).map((t) =>
+    t === "payout" ? "pleis" : t,
+  );
+  if (tracks.length) and.push({ paymentChannel: { $in: tracks } });
+
+  if (!isAny(query.batch)) {
+    if (query.batch === "not-in-a-batch") and.push({ statementId: null });
+    else and.push({ statementId: String(query.batch) });
+  }
+
+  const exclusion = toList(query.exclusionReason);
+  if (exclusion.length) {
+    const codes = exclusion.filter((r) => r !== "manual");
+    const or = [];
+    if (codes.length) or.push({ exclusionReason: { $in: codes } });
+    if (exclusion.includes("manual")) {
+      or.push({ payoutStatus: "EXCLUDED", excludedBy: { $ne: null } });
+    }
+    and.push({ $or: or });
+  }
+  if (query.excludedBy === "system") and.push({ payoutStatus: "EXCLUDED", excludedBy: null });
+  if (query.excludedBy === "superadmin") and.push({ payoutStatus: "EXCLUDED", excludedBy: { $ne: null } });
+
+  const served = triState(query.serviceCompleted);
+  if (served === true) and.push({ payoutEligibleAt: { $ne: null, $lte: new Date() } });
+  if (served === false) and.push({ $or: [{ payoutEligibleAt: null }, { payoutEligibleAt: { $gt: new Date() } }] });
 
   const fiscal = toList(query.fiscalizationStatus);
   if (fiscal.length) and.push({ fiscalizationStatus: { $in: fiscal } });
 
-  const tracks = toList(query.track || query.paymentChannel);
-  if (tracks.length) and.push({ paymentChannel: { $in: tracks } });
+  const docStatus = toList(query.documentStatus);
+  if (docStatus.length) and.push({ documentStatus: { $in: docStatus } });
 
   const methods = toList(query.paymentMethod);
-  if (methods.length) and.push({ paymentMethod: { $in: methods } });
+  if (methods.length) {
+    const or = [];
+    const stored = methods.flatMap((m) => PAYMENT_METHOD_VALUES[m] || [m]);
+    if (stored.length) or.push({ paymentMethod: { $in: stored } });
+    if (methods.includes("voucher")) or.push({ voucherAppliedCents: { $gt: 0 } });
+    if (methods.includes("mixed")) or.push({ voucherAppliedCents: { $gt: 0 }, capturedCents: { $gt: 0 } });
+    and.push({ $or: or });
+  }
+  const voucher = triState(query.voucherApplied);
+  if (voucher === true) and.push({ voucherAppliedCents: { $gt: 0 } });
+  if (voucher === false) and.push({ $or: [{ voucherAppliedCents: { $in: [0, null] } }, { voucherAppliedCents: { $exists: false } }] });
+
+  const brands = toList(query.cardBrand);
+  if (brands.length) and.push({ cardBrand: { $in: brands.map((b) => new RegExp(`^${escapeRegex(b)}$`, "i")) } });
+  const providers = toList(query.gatewayProvider);
+  if (providers.length) and.push({ provider: { $in: providers } });
+
+  const currency = query.currency;
+  if (!isAny(currency)) and.push({ currency: String(currency).toUpperCase() });
+
+  if (toList(query.buyerType).length === 1) {
+    and.push(
+      query.buyerType === "company" ? { module: "SUBSCRIPTION" } : { module: { $ne: "SUBSCRIPTION" } },
+    );
+  }
+
+  // Money ranges (EUR in, cents stored). Superadmin-only ones are ignored for organizers.
+  const ranges = [
+    rangeClause("grossCents", query, "grossMin", "grossMax"),
+    rangeClause("organizerNetCents", query, "organizerNetMin", "organizerNetMax"),
+    rangeClause("tipAmountCents", query, "tipMin", "tipMax"),
+    ...(scope.isSuperAdmin
+      ? [
+          rangeClause("pleisNetCents", query, "pleisNetMin", "pleisNetMax"),
+          rangeClause("serviceFeeCents", query, "serviceFeeMin", "serviceFeeMax"),
+          rangeClause("gatewayCostCents", query, "gatewayCostMin", "gatewayCostMax"),
+        ]
+      : []),
+  ].filter(Boolean);
+  and.push(...ranges);
+  const cMin = query.commissionRateMin !== undefined && query.commissionRateMin !== "" ? Number(query.commissionRateMin) / 100 : null;
+  const cMax = query.commissionRateMax !== undefined && query.commissionRateMax !== "" ? Number(query.commissionRateMax) / 100 : null;
+  if (Number.isFinite(cMin) || Number.isFinite(cMax)) {
+    const r = {};
+    if (Number.isFinite(cMin)) r.$gte = cMin;
+    if (Number.isFinite(cMax)) r.$lte = cMax;
+    and.push({ "rates.commission": r });
+  }
+  if (scope.isSuperAdmin) {
+    const neg = triState(query.negativePleisNet);
+    if (neg === true) and.push({ pleisNetCents: { $lt: 0 } });
+    if (neg === false) and.push({ pleisNetCents: { $gte: 0 } });
+  }
+
+  const roles = toList(query.invoiceRole).filter((r) => scope.isSuperAdmin || !["ticketing_service_fee", "cancel_fee"].includes(r));
+  if (roles.length) {
+    const kinds = roles.flatMap((r) => INVOICE_ROLE_KINDS[r] || [r]);
+    const ids = await orderIdsWithDocuments({ invoiceKinds: kinds });
+    and.push({ orderId: { $in: ids } });
+  }
 
   // Range on the chosen basis; inclusive both ends. A row whose basis column
   // is null is outside any bounded range (Filters v5 §2.3).
-  const basisField = DATE_BASIS_FIELD[query.dateBasis] || "capturedAt";
   const from = parseDate(query.from || query.startDate);
   const to = parseDate(query.to || query.endDate);
-  if (from || to) {
+  let basisField = DATE_BASIS_FIELD[query.dateBasis] || "capturedAt";
+  if (query.dateBasis === "document_generated_at") {
+    basisField = "capturedAt"; // sort key; the range runs on the documents
+    if (from || to) and.push({ orderId: { $in: await orderIdsWithDocuments({ from, to }) } });
+  } else if (from || to) {
     const range = {};
     if (from) range.$gte = from;
     if (to) range.$lte = to;
     and.push({ [basisField]: range });
   }
 
-  const keyword = String(query.keyword || query.search || "").trim();
-  if (keyword) {
+  // Search (#4): transaction id, order reference, invoice number, confirmation
+  // number, refund number, customer name / email.
+  const terms = [query.keyword, query.search, query.transactionId, query.customer, query.email]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+  for (const keyword of terms) {
     const rx = new RegExp(escapeRegex(keyword), "i");
-    const or = [{ providerTransactionId: rx }, { confirmationNumber: rx }];
+    const or = [
+      { providerTransactionId: rx },
+      { confirmationNumber: rx },
+      { "refund.number": rx },
+      { entryKey: rx },
+    ];
     if (ObjectId.isValid(keyword)) {
       or.push({ orderId: new ObjectId(keyword) }, { _id: new ObjectId(keyword) });
     }
     const MenuOrders = require("@OrdersModel");
-    const [orders, users] = await Promise.all([
+    const PaymentConfirmation = require("../../../fiscalDocuments/models/PaymentConfirmation.model");
+    const BillkoInvoice = require("../../../fiscalDocuments/models/BillkoInvoice.model");
+    const [orders, users, confs, invs] = await Promise.all([
       MenuOrders.find({ orderNumber: rx }).select("_id").limit(200).lean(),
       mongoose
         .model("User")
@@ -130,8 +374,11 @@ async function buildMatch(scope, query = {}) {
         .select("_id")
         .limit(500)
         .lean(),
+      PaymentConfirmation.find({ confirmationNumber: rx }).select("orderId").limit(200).lean(),
+      BillkoInvoice.find({ invoiceNumber: rx }).select("orderId").limit(200).lean(),
     ]);
-    if (orders.length) or.push({ orderId: { $in: orders.map((o) => o._id) } });
+    const orderIds = [...orders.map((o) => o._id), ...confs.map((c) => c.orderId), ...invs.map((i) => i.orderId)].filter(Boolean);
+    if (orderIds.length) or.push({ orderId: { $in: orderIds } });
     if (users.length) or.push({ user: { $in: users.map((u) => u._id) } });
     and.push({ $or: or });
   }
@@ -144,11 +391,10 @@ async function buildMatch(scope, query = {}) {
 async function loadContexts(entries) {
   const idsOf = (module) =>
     entries.filter((e) => e.module === module).map((e) => e.orderId);
-  const orderIds = entries.map((e) => e.orderId);
+  const orderIds = entries.map((e) => e.orderId).filter(Boolean);
   const userIds = [...new Set(entries.map((e) => String(e.user || "")).filter(Boolean))];
-  const orgIds = [
-    ...new Set(entries.map((e) => String(e.organization || "")).filter(Boolean)),
-  ];
+  const orgIds = [...new Set(entries.map((e) => String(e.organization || "")).filter(Boolean))];
+  const companyIds = [...new Set(entries.map((e) => String(e.companyOrganizer || "")).filter(Boolean))];
 
   const MenuOrders = require("@OrdersModel");
   const { TicketingOrders } = require("@TicketingOrdersModel");
@@ -157,29 +403,22 @@ async function loadContexts(entries) {
   const BillkoInvoice = require("../../../fiscalDocuments/models/BillkoInvoice.model");
   const WebhookEvent = require("../../paymentsWebhook/repositories/WebhookTransactionsEvent.model");
 
-  const [menu, tickets, reservations, users, orgs, confirmations, invoices, attempts] =
+  const [menu, tickets, reservations, users, orgs, companies, confirmations, invoices, attempts] =
     await Promise.all([
       MenuOrders.find({ _id: { $in: idsOf("ORDERING") } })
         .select(
-          "orderNumber paymentMethod paymentMethodLabel paymentComposition priceBreakdown totalPrice tableNumber paymentStatus editHistory",
+          "orderNumber paymentMethod paymentMethodLabel paymentComposition priceBreakdown totalPrice tableNumber paymentStatus editHistory items manualPaymentStatus",
         )
         .lean(),
       TicketingOrders.find({ _id: { $in: idsOf("TICKETING") } })
-        .select("orderPricing event paymentDetails")
+        .select("orderPricing event paymentDetails ticketsPurchased")
         .lean(),
       UserReservations.find({ _id: { $in: idsOf("RESERVATION") } })
-        .select("reservationType amount paymentDetails voucher")
+        .select("reservationType amount paymentDetails voucher timingSlots status")
         .lean(),
-      mongoose
-        .model("User")
-        .find({ _id: { $in: userIds } })
-        .select("firstName lastName username email")
-        .lean(),
-      mongoose
-        .model("Organizations")
-        .find({ _id: { $in: orgIds } })
-        .select("basicInfo.name")
-        .lean(),
+      mongoose.model("User").find({ _id: { $in: userIds } }).select("firstName lastName username email").lean(),
+      mongoose.model("Organizations").find({ _id: { $in: orgIds } }).select("basicInfo.name").lean(),
+      mongoose.model("User").find({ _id: { $in: companyIds } }).select("companyDetails.name firstName lastName").lean(),
       PaymentConfirmation.find({ orderId: { $in: orderIds } })
         .select("confirmationNumber orderId status cancelsConfirmationId createdAt")
         .lean(),
@@ -196,7 +435,7 @@ async function loadContexts(entries) {
   const typeIds = reservations.map((r) => r.reservationType).filter(Boolean);
   const [events, types] = await Promise.all([
     eventIds.length
-      ? mongoose.model("Event").find({ _id: { $in: eventIds } }).select("basicInfo.title").lean()
+      ? mongoose.model("Event").find({ _id: { $in: eventIds } }).select("basicInfo.title schedule").lean()
       : [],
     typeIds.length && mongoose.models.ReservationType
       ? mongoose.models.ReservationType.find({ _id: { $in: typeIds } }).lean()
@@ -220,6 +459,7 @@ async function loadContexts(entries) {
     reservations: byId(reservations),
     users: byId(users),
     orgs: byId(orgs),
+    companies: byId(companies),
     events: byId(events),
     types: byId(types),
     confirmations: groupBy(confirmations, "orderId"),
@@ -228,14 +468,34 @@ async function loadContexts(entries) {
   };
 }
 
-/* -------------------------------------------------------------------- row */
+/* ------------------------------------------------------------------ split */
 
-function ticketingBreakdown(order) {
-  if (!order?.orderPricing) return {};
-  const subtotal = Math.round(Number(order.orderPricing.subtotal || 0) * 100);
-  const fee = Math.round(Number(order.orderPricing.taxAmount || 0) * 100);
-  return { ticketPriceCents: subtotal, serviceFeeCents: fee };
+/**
+ * Stored v17 split, or (row not backfilled yet) the same fee model run now with
+ * today's rates. `computed: true` tells the UI the numbers are provisional.
+ */
+async function splitOf(entry, ratesCache) {
+  const stored = storedSplit(entry);
+  if (stored) return stored;
+  const key = entry.module;
+  if (!ratesCache.has(key)) ratesCache.set(key, await resolveRates({ module: key }));
+  const rates = ratesCache.get(key);
+  const amount = Math.round(Number(entry.amountCents) || 0);
+  const tip = Math.round(Number(entry.tipAmountCents) || 0);
+  let s;
+  if (entry.module === "ORDERING") {
+    s = feeModel.orderingPurchase({ grossCents: amount - tip, tipCents: tip, offApp: entry.paymentChannel === "offapp", rates });
+  } else if (entry.module === "TICKETING") {
+    s = feeModel.ticketingPurchase({ ticketPriceCents: amount, serviceFeeCents: 0, rates });
+  } else if (entry.module === "RESERVATION") {
+    s = feeModel.reservationPurchase({ prepaidCents: amount, rates });
+  } else {
+    s = feeModel.subscriptionPayment({ amountCents: amount, rates });
+  }
+  return { ...s, tipCents: s.tipCents, module: entry.module, receivedCents: amount, computed: true };
 }
+
+/* -------------------------------------------------------------------- row */
 
 function paymentOf(entry, ctx) {
   const card =
@@ -258,35 +518,43 @@ function paymentOf(entry, ctx) {
               ? [{ type: method, amount: Number(order.totalPrice) }]
               : []),
           ];
-    return { label, subNote: card, composition };
+    const staff = order?.manualPaymentStatus?.byName
+      ? `${order.manualPaymentStatus.byName}${order.manualPaymentStatus.via ? ` · ${order.manualPaymentStatus.via}` : ""}`
+      : undefined;
+    return { label, subNote: card || staff, composition };
   }
   const method = entry.paymentMethod || "card";
   return { label: METHOD_LABEL[method] || method, subNote: card, composition: [] };
 }
 
-function subtypeOf(entry, ctx) {
+function descriptionOf(entry, ctx) {
   const id = String(entry.orderId);
   if (entry.module === "ORDERING") {
     const o = ctx.menu.get(id);
-    return o?.orderNumber ? `Order ${o.orderNumber}` : "Order";
+    const items = (o?.items || []).length;
+    return [o?.orderNumber ? `Order ${o.orderNumber}` : "Order", items ? `${items} item${items === 1 ? "" : "s"}` : null, o?.tableNumber ? `Table ${o.tableNumber}` : null]
+      .filter(Boolean)
+      .join(" · ");
   }
   if (entry.module === "TICKETING") {
     const t = ctx.tickets.get(id);
-    return ctx.events.get(String(t?.event))?.basicInfo?.title || "Tickets";
+    const ev = ctx.events.get(String(t?.event));
+    return [ev?.basicInfo?.title || "Tickets", t?.ticketsPurchased ? `${t.ticketsPurchased}× ticket` : null].filter(Boolean).join(" · ");
   }
   if (entry.module === "RESERVATION") {
     const r = ctx.reservations.get(id);
     const type = ctx.types.get(String(r?.reservationType));
-    return type?.title || type?.name || "Reservation";
+    const slot = r?.timingSlots?.dateTimeSlots?.[0]?.timeSlots?.[0]?.startTime;
+    return [type?.title || type?.name || "Reservation prepayment", slot ? zagrebShort(slot) : null].filter(Boolean).join(" · ");
   }
-  return "Subscription";
+  return "Subscription payment";
 }
 
 function referenceOf(entry, ctx) {
   if (entry.module === "ORDERING") {
     return ctx.menu.get(String(entry.orderId))?.orderNumber || String(entry.orderId);
   }
-  return String(entry.orderId);
+  return String(entry.orderId || entry._id);
 }
 
 function documentsOf(entry, ctx, isSuperAdmin) {
@@ -294,7 +562,7 @@ function documentsOf(entry, ctx, isSuperAdmin) {
   for (const c of ctx.confirmations.get(String(entry.orderId)) || []) {
     docs.push({
       code: c.cancelsConfirmationId ? "STORNO" : "CONF",
-      label: c.cancelsConfirmationId ? "Cancellation confirmation" : "Payment confirmation",
+      label: `${c.cancelsConfirmationId ? "Cancellation confirmation" : "Payment confirmation"} ${c.confirmationNumber}`,
       subtitle: c.confirmationNumber,
       number: c.confirmationNumber,
       status: c.status,
@@ -302,9 +570,24 @@ function documentsOf(entry, ctx, isSuperAdmin) {
   }
   for (const inv of ctx.invoices.get(String(entry.orderId)) || []) {
     if (!isSuperAdmin && SA_ONLY_INVOICE_KINDS.has(inv.kind)) continue;
+    const label =
+      inv.kind === "commission"
+        ? "Commission eRačun"
+        : inv.kind === "service_fee"
+          ? "Service fee invoice"
+          : inv.kind === "cancel_fee"
+            ? "Cancel fee invoice"
+            : inv.kind === "refund_storno" || inv.kind === "ticket_storno"
+              ? "Storno invoice"
+              : inv.kind === "ticket_correction"
+                ? "Correction invoice"
+                : inv.kind === "subscription_refund"
+                  ? "Subscription refund invoice"
+                  : "Invoice";
+    const isRefundDoc = ["refund_storno", "ticket_storno", "ticket_correction", "subscription_refund"].includes(inv.kind);
     docs.push({
-      code: inv.kind === "commission" ? "ERACUN" : inv.kind === "refund_storno" ? "STORNO" : "INV",
-      label: inv.kind === "commission" ? "Commission eRačun" : "Invoice",
+      code: inv.kind === "commission" ? "ERACUN" : isRefundDoc ? "STORNO" : "INV",
+      label: [label, inv.invoiceNumber].filter(Boolean).join(" "),
       subtitle: inv.invoiceNumber || inv.status,
       number: inv.invoiceNumber || null,
       // View / Download: GET …/fiscal-documents/invoices/:id
@@ -316,178 +599,316 @@ function documentsOf(entry, ctx, isSuperAdmin) {
   return docs;
 }
 
-function buildRow(entry, ctx, rates, isSuperAdmin) {
-  const id = String(entry.orderId);
-  const breakdown = entry.module === "TICKETING" ? ticketingBreakdown(ctx.tickets.get(id)) : {};
-  const split = splitLedgerEntry(entry, rates, breakdown);
-  const commissioned = entry.module === "ORDERING" || entry.module === "TICKETING";
+function settlementNoteOf(entry, now = new Date()) {
+  const track = entry.paymentChannel === "offapp" ? "offapp" : "payout";
+  const eligible = entry.payoutEligibleAt ? new Date(entry.payoutEligibleAt) : null;
+  switch (entry.payoutStatus) {
+    case "HELD":
+      return eligible ? `HELD — funds held until the event ends ${zagrebShort(eligible)}` : "HELD — funds held until the event ends";
+    case "PAID":
+      return `Settled ${zagrebShort(entry.payoutPaidAt) || ""}${entry.statementId ? ` · ${entry.statementId}` : ""}`.trim();
+    case "EXCLUDED":
+      return `Excluded · ${EXCLUSION_LABEL[entry.exclusionReason] || entry.exclusionReason || "manual"}`;
+    case "PENDING":
+    default:
+      if (entry.statementId) return `In statement ${entry.statementId}`;
+      if (track === "offapp") return "Off-app — commission deducted in the next statement";
+      if (!eligible) {
+        return entry.module === "ORDERING" ? "Waiting for delivery" : "Waiting for service completion";
+      }
+      return eligible <= now ? `Service completed ${zagrebShort(eligible)} — eligible` : `Eligible from ${zagrebShort(eligible)}`;
+  }
+}
 
-  const received = split.receivedCents;
-  const serviceFee = split.serviceFeeCents || 0;
-  const commissionCents = commissioned
-    ? received - serviceFee - split.organizerNetCents
-    : null;
-  const rate =
-    entry.module === "ORDERING"
-      ? split.orderingRate
-      : entry.module === "TICKETING"
-        ? split.ticketingRate
-        : null;
+function amountNoteOf(split) {
+  const parts = [];
+  if (split.serviceFeeCents) parts.push(`incl. service fee ${fmtEur(split.serviceFeeCents)}`);
+  if (split.tipCents) parts.push(`+ tip ${fmtEur(split.tipCents)}`);
+  if (split.voucherAppliedCents) parts.push(`voucher −${fmtEur(split.voucherAppliedCents)}`);
+  if (split.capturedCents != null && split.capturedCents !== split.grossCents && !split.serviceFeeCents) {
+    parts.push(`captured ${fmtEur(split.capturedCents)}`);
+  }
+  return parts.join(" · ") || undefined;
+}
 
+function buildRow(entry, ctx, split, isSuperAdmin) {
+  const id = String(entry.orderId || "");
   const user = ctx.users.get(String(entry.user));
   const org = ctx.orgs.get(String(entry.organization));
+  const company = ctx.companies.get(String(entry.companyOrganizer));
+  const companyName = company?.companyDetails?.name || fullName(company) || null;
   const payment = paymentOf(entry, ctx);
   const documents = documentsOf(entry, ctx, isSuperAdmin);
-  const refunded =
-    ctx.tickets.get(id)?.paymentDetails?.paymentStatus === "refunded" ||
-    ctx.reservations.get(id)?.paymentDetails?.paymentStatus === "refunded";
-  const track = entry.paymentChannel === "offapp" ? "Off-app" : "Payout";
+  const track = entry.paymentChannel === "offapp" ? "offapp" : "payout";
   const editCount = ctx.menu.get(id)?.editHistory?.length || 0;
+  const transactionType = entry.transactionType || PURCHASE_TYPE[entry.module] || null;
+
+  const gross = split.grossCents != null ? split.grossCents : split.receivedCents;
+  const commissioned = entry.module !== "SUBSCRIPTION";
+  const commissionRate = commissioned ? ratePct(split.rates?.commission) : null;
+  const processingRate = ratePct(split.rates?.processing);
+  const refundedCents = Math.round(Number(entry.refundedBaseCents) || 0);
+  const status =
+    entry.status === "refunded" || (refundedCents > 0 && refundedCents >= (split.capturedCents || 0))
+      ? "refunded"
+      : entry.status || "completed";
+
+  let event;
+  if (entry.module === "TICKETING") {
+    const t = ctx.tickets.get(id);
+    const ev = ctx.events.get(String(t?.event));
+    if (ev) {
+      event = {
+        name: ev.basicInfo?.title || "Event",
+        venue: org?.basicInfo?.name || "",
+        startsAt: zagrebShort(ev.schedule?.startDateTime) || "",
+        endsAt: zagrebShort(ev.schedule?.endDateTime) || "",
+        tickets: [],
+      };
+    }
+  }
 
   const row = {
     id: String(entry._id),
     ledgerEntryId: String(entry._id),
-    orderId: id,
+    orderId: id || null,
+    transactionType,
     transactionId: entry.providerTransactionId || entry.confirmationNumber || String(entry._id),
     reference: referenceOf(entry, ctx),
     user: user ? { name: fullName(user), email: user.email || "" } : null,
     organization: org?.basicInfo?.name || null,
+    company: isSuperAdmin ? companyName : undefined,
     category: MODULE_CATEGORY[entry.module] || "ordering",
-    subtype: subtypeOf(entry, ctx),
-    status: refunded ? "refunded" : "completed",
-    amount: centsToEuro(received),
-    commissionRate: commissioned && rate != null ? Math.round(rate * 10000) / 100 : null,
-    commissionAmount: commissionCents != null ? centsToEuro(commissionCents) : null,
+    subtype: transactionType,
+    description: descriptionOf(entry, ctx),
+    status,
+    amount: centsToEuro(gross),
+    amountNote: amountNoteOf(split),
+    capturedAmount: centsToEuro(split.capturedCents),
+    tipAmount: centsToEuro(split.tipCents || 0),
+    voucherAmount: centsToEuro(split.voucherAppliedCents || 0),
+    commissionRate,
+    commissionAmount: commissioned ? centsToEuro(split.commissionCents) : null,
+    processingFeeAmount: centsToEuro(split.processingFeeCents || 0),
     organizerNet: commissioned ? centsToEuro(split.organizerNetCents) : null,
+    refundedAmount: centsToEuro(refundedCents),
+    refundCause: entry.refund?.causedBy || null,
+    refundReason: entry.refund?.reasonCode || null,
+    refundNumber: entry.refund?.number || null,
+    linkedEntryId: entry.linkedEntryId ? String(entry.linkedEntryId) : null,
     paymentMethod: payment.label,
     paymentSubNote: payment.subNote,
     paymentChannel: entry.paymentChannel || "pleis",
     settlementStatus: entry.payoutStatus || null,
-    settlementNote: entry.exclusionReason ? `${track} · ${entry.exclusionReason}` : track,
+    settlementNote: settlementNoteOf(entry),
     fiscalizationStatus: entry.fiscalizationStatus || null,
-    documents: [...new Set(documents.map((d) => d.code))],
+    documentStatus: entry.documentStatus || (documents.length ? "GENERATED" : "PENDING"),
+    documents: documents.map((d) => d.code),
     capturedAt: entry.capturedAt ? new Date(entry.capturedAt).toISOString() : null,
     createdAt: entry.createdAt ? new Date(entry.createdAt).toISOString() : null,
+    dates: {
+      created_at: entry.createdAt ? new Date(entry.createdAt).toISOString() : undefined,
+      updated_at: entry.updatedAt ? new Date(entry.updatedAt).toISOString() : undefined,
+      payout_eligible_at: entry.payoutEligibleAt ? new Date(entry.payoutEligibleAt).toISOString() : undefined,
+      settled_at: entry.payoutPaidAt ? new Date(entry.payoutPaidAt).toISOString() : undefined,
+      fiscalized_at: entry.fiscalizedAt ? new Date(entry.fiscalizedAt).toISOString() : undefined,
+      excluded_at: entry.excludedAt ? new Date(entry.excludedAt).toISOString() : undefined,
+    },
     edited: editCount > 0,
+    splitProvisional: Boolean(split.computed),
+    event,
+    billing: {
+      type: entry.module === "SUBSCRIPTION" ? "Company" : "Person",
+      address: "",
+      language: "",
+      source: entry.module === "SUBSCRIPTION" ? "Subscription" : "Direct purchase",
+    },
     detail: {
       moneySplit: {
-        gross: centsToEuro(received),
-        commissionRate: commissioned && rate != null ? Math.round(rate * 10000) / 100 : null,
-        commissionAmount: commissionCents != null ? centsToEuro(commissionCents) : null,
+        gross: centsToEuro(gross),
+        commissionRate,
+        commissionAmount: commissioned ? centsToEuro(split.commissionCents) : null,
         organizerNet: commissioned ? centsToEuro(split.organizerNetCents) : null,
+        ...(split.processingFeeCents
+          ? { processingFeeAmount: centsToEuro(split.processingFeeCents), processingFeeRate: processingRate }
+          : {}),
+        ...(split.tipCents ? { tipAmount: centsToEuro(split.tipCents) } : {}),
+        ...(split.voucherAppliedCents ? { voucherAmount: centsToEuro(split.voucherAppliedCents) } : {}),
+        capturedAmount: centsToEuro(split.capturedCents),
       },
       paymentComposition: payment.composition,
       parties: {
-        buyer: { name: fullName(user) || "—", subtitle: user?.email || "" },
-        organizer: org ? { name: org.basicInfo?.name || "", subtitle: "Organization" } : undefined,
-        pleis: { name: "Pleis", subtitle: "Intermediary" },
+        buyer: { name: fullName(user) || "Guest", subtitle: user?.email || "No account on file" },
+        organizer: org || companyName
+          ? { name: companyName || org?.basicInfo?.name || "", subtitle: org?.basicInfo?.name || "" }
+          : undefined,
+        pleis: { name: process.env.PLEIS_LEGAL_NAME || "Pleis", subtitle: track === "offapp" ? "Platform (did not collect)" : "Collector" },
       },
       settlement: {
         track,
         status: entry.payoutStatus || null,
-        batch: entry.statementId || undefined,
-        eligibility: entry.exclusionReason || undefined,
+        batch: entry.statementId || (entry.offAppBatchId ? `Off-app batch ${entry.offAppBatchId}` : "Not in a batch"),
+        eligibility: settlementNoteOf(entry),
+        payoutEligibleAt: entry.payoutEligibleAt ? new Date(entry.payoutEligibleAt).toISOString() : null,
+        exclusionReason: entry.exclusionReason || null,
       },
       fiscalization: {
         status: entry.fiscalizationStatus || null,
-        documentStatus: documents.length ? `${documents.length} document(s)` : "No documents",
+        documentStatus: entry.documentStatus || (documents.length ? "GENERATED" : "PENDING"),
         documents,
+      },
+      refund: {
+        refundedAmount: centsToEuro(refundedCents),
+        pendingAmount: centsToEuro(entry.refundPendingBaseCents || 0),
+        causedBy: entry.refund?.causedBy || null,
+        reasonCode: entry.refund?.reasonCode || null,
+        number: entry.refund?.number || null,
+        linkedEntryId: entry.linkedEntryId ? String(entry.linkedEntryId) : null,
       },
       paymentAttempts: (ctx.attempts.get(id) || []).map((a, i) => ({
         index: i + 1,
         status:
           a.paymentStatus === "paid" ? "succeeded" : a.paymentStatus === "refunded" ? "refunded" : "failed",
-        detail: `${a.paymentStatus} · ${a.transactionId || "—"} · ${new Date(a.createdAt).toISOString()}`,
+        detail: `${a.paymentStatus} · ${a.transactionId || "—"} · ${zagrebShort(a.createdAt)}`,
       })),
       editCount,
     },
   };
 
-  // Superadmin-only figures (Filters v5 §2.5). Never attached for an organizer.
+  // Superadmin-only figures (Filters v5 §2.5; #8). Never attached for an organizer.
   if (isSuperAdmin) {
-    // A reservation prepayment is not Pleis revenue; its payout treatment is
-    // decided on the statement, so no Pleis net is shown for it here.
-    row.pleisNet = entry.module === "RESERVATION" ? null : centsToEuro(split.pleisNetCents);
-    row.serviceFee = centsToEuro(serviceFee);
+    const pleisGross = feeModel.pleisGrossCents(split);
+    row.pleisNet = centsToEuro(split.pleisNetCents);
+    row.pleisGross = centsToEuro(pleisGross);
+    row.serviceFee = centsToEuro(split.serviceFeeCents || 0);
     row.gatewayCost = centsToEuro(split.gatewayCostCents);
-    row.detail.moneySplit.pleisNet = row.pleisNet;
-    if (serviceFee) {
-      row.detail.moneySplit.serviceFeeLabel = "Service fee";
-      row.detail.moneySplit.serviceFeeAmount = row.serviceFee;
+    row.pleisNetNote = split.gatewayCostCents ? `gw cost −${fmtEur(split.gatewayCostCents)}` : undefined;
+    const ms = row.detail.moneySplit;
+    ms.pleisNet = row.pleisNet;
+    ms.pleisGross = row.pleisGross;
+    if (split.serviceFeeCents) {
+      ms.serviceFeeLabel = "Service fee · 100% Pleis, Tg4";
+      ms.serviceFeeAmount = row.serviceFee;
     }
-    row.detail.moneySplit.gatewayCostLabel = `Gateway cost (${Math.round((split.gatewayRate || 0) * 10000) / 100}%)`;
-    row.detail.moneySplit.gatewayCostAmount = row.gatewayCost;
+    if (split.gatewayCostCents || track === "payout") {
+      ms.gatewayCostLabel = `Gateway cost · ${ratePct(split.rates?.gateway) ?? 0}%, Pleis cost`;
+      ms.gatewayCostAmount = -centsToEuro(split.gatewayCostCents);
+    }
+    ms.rateSource = split.rates?.source || null;
+  } else {
+    // Organizer: the processing fee is theirs to see; Pleis's own figures are not.
+    delete row.company;
   }
   return row;
 }
 
 /* ---------------------------------------------------------------- public */
 
+async function buildRows(entries, isSuperAdmin) {
+  const ctx = await loadContexts(entries);
+  const cache = new Map();
+  const rows = [];
+  for (const e of entries) rows.push(buildRow(e, ctx, await splitOf(e, cache), isSuperAdmin));
+  return rows;
+}
+
+/** Tiles sum exactly the rows the filters show (prototype v12.8), from the stored split. */
+async function summarize(match, isSuperAdmin) {
+  const [agg] = await PaymentLedgerEntry.aggregate([
+    { $match: match },
+    {
+      $group: {
+        _id: null,
+        count: { $sum: 1 },
+        gross: { $sum: { $ifNull: ["$grossCents", "$amountCents"] } },
+        captured: { $sum: { $ifNull: ["$capturedCents", 0] } },
+        commission: { $sum: { $ifNull: ["$commissionCents", 0] } },
+        processing: { $sum: { $ifNull: ["$processingFeeCents", 0] } },
+        serviceFee: { $sum: { $ifNull: ["$serviceFeeCents", 0] } },
+        gateway: { $sum: { $ifNull: ["$gatewayCostCents", 0] } },
+        organizerNet: { $sum: { $ifNull: ["$organizerNetCents", 0] } },
+        pleisNet: { $sum: { $ifNull: ["$pleisNetCents", 0] } },
+        provisional: { $sum: { $cond: [{ $eq: [{ $ifNull: ["$organizerNetCents", null] }, null] }, 1, 0] } },
+      },
+    },
+  ]);
+  const t = agg || { count: 0, gross: 0, captured: 0, commission: 0, processing: 0, serviceFee: 0, gateway: 0, organizerNet: 0, pleisNet: 0, provisional: 0 };
+  const out = {
+    count: t.count,
+    gross: centsToEuro(t.gross),
+    captured: centsToEuro(t.captured),
+    commission: centsToEuro(t.commission),
+    processingFee: centsToEuro(t.processing),
+    organizerNet: centsToEuro(t.organizerNet),
+    provisionalRows: t.provisional,
+  };
+  if (isSuperAdmin) {
+    out.pleisGross = centsToEuro(t.commission + t.processing + t.serviceFee);
+    out.pleisNet = centsToEuro(t.pleisNet);
+    out.serviceFee = centsToEuro(t.serviceFee);
+    out.gatewayCost = centsToEuro(t.gateway);
+  }
+  return out;
+}
+
+/** Company / organization options for the Scope filter, limited to what the caller may see. */
+async function facets(scope) {
+  const { match } = await buildMatch(scope, {});
+  const pairs = await PaymentLedgerEntry.aggregate([
+    { $match: match },
+    { $group: { _id: { company: "$companyOrganizer", organization: "$organization" } } },
+  ]);
+  const companyIds = [...new Set(pairs.map((p) => String(p._id.company || "")).filter(Boolean))];
+  const orgIds = [...new Set(pairs.map((p) => String(p._id.organization || "")).filter(Boolean))];
+  const [companies, orgs] = await Promise.all([
+    scope.isSuperAdmin
+      ? mongoose.model("User").find({ _id: { $in: companyIds } }).select("companyDetails.name firstName lastName").lean()
+      : [],
+    mongoose.model("Organizations").find({ _id: { $in: orgIds } }).select("basicInfo.name").lean(),
+  ]);
+  const orgName = new Map(orgs.map((o) => [String(o._id), o.basicInfo?.name || String(o._id)]));
+  const out = {
+    organizations: pairs
+      .filter((p) => p._id.organization)
+      .map((p) => ({
+        value: String(p._id.organization),
+        label: orgName.get(String(p._id.organization)) || String(p._id.organization),
+        company: p._id.company ? String(p._id.company) : null,
+      }))
+      .filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i)
+      .sort((a, b) => a.label.localeCompare(b.label)),
+  };
+  if (scope.isSuperAdmin) {
+    out.companies = companies
+      .map((c) => ({ value: String(c._id), label: c.companyDetails?.name || fullName(c) || String(c._id) }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+  return out;
+}
+
 async function listTransactions(scope, query = {}) {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
   const limit = Math.min(200, Math.max(1, parseInt(query.limit, 10) || 25));
   const { match, basisField } = await buildMatch(scope, query);
 
-  const [entries, total, rates] = await Promise.all([
+  const [entries, total, stats] = await Promise.all([
     PaymentLedgerEntry.find(match)
       .sort({ [basisField]: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .lean(),
     PaymentLedgerEntry.countDocuments(match),
-    loadCommissionRates(),
+    summarize(match, scope.isSuperAdmin),
   ]);
-  const ctx = await loadContexts(entries);
-  const rows = entries.map((e) => buildRow(e, ctx, rates, scope.isSuperAdmin));
-  const stats = await summarize(match, rates, scope.isSuperAdmin);
+  const rows = await buildRows(entries, scope.isSuperAdmin);
+  const scopeOptions = String(query.facets || "") === "1" || page === 1 ? await facets(scope) : undefined;
 
   return {
     rows,
     stats,
+    facets: scopeOptions,
     meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   };
-}
-
-/** Tiles sum exactly the rows the filters show (prototype v12.2). */
-async function summarize(match, rates, isSuperAdmin) {
-  const entries = await PaymentLedgerEntry.find(match)
-    .select("module orderId amountCents tipAmountCents gatewayCostCents")
-    .limit(20000)
-    .lean();
-  const ticketIds = entries.filter((e) => e.module === "TICKETING").map((e) => e.orderId);
-  const { TicketingOrders } = require("@TicketingOrdersModel");
-  const tickets = ticketIds.length
-    ? await TicketingOrders.find({ _id: { $in: ticketIds } }).select("orderPricing").lean()
-    : [];
-  const ticketMap = new Map(tickets.map((t) => [String(t._id), t]));
-
-  const totals = { count: entries.length, gross: 0, commission: 0, organizerNet: 0, pleisNet: 0, serviceFee: 0 };
-  for (const e of entries) {
-    const split = splitLedgerEntry(
-      e,
-      rates,
-      e.module === "TICKETING" ? ticketingBreakdown(ticketMap.get(String(e.orderId))) : {},
-    );
-    const fee = split.serviceFeeCents || 0;
-    totals.gross += split.receivedCents;
-    totals.serviceFee += fee;
-    if (e.module !== "RESERVATION") totals.pleisNet += split.pleisNetCents;
-    if (e.module === "ORDERING" || e.module === "TICKETING") {
-      totals.commission += split.receivedCents - fee - split.organizerNetCents;
-      totals.organizerNet += split.organizerNetCents;
-    }
-  }
-  const out = {
-    count: totals.count,
-    gross: centsToEuro(totals.gross),
-    commission: centsToEuro(totals.commission),
-    organizerNet: centsToEuro(totals.organizerNet),
-  };
-  if (isSuperAdmin) {
-    out.pleisNet = centsToEuro(totals.pleisNet);
-    out.serviceFee = centsToEuro(totals.serviceFee);
-  }
-  return out;
 }
 
 async function getTransaction(scope, id) {
@@ -497,38 +918,106 @@ async function getTransaction(scope, id) {
     $and: [match, { $or: [{ _id: new ObjectId(String(id)) }, { orderId: new ObjectId(String(id)) }] }],
   }).lean();
   if (!entry) return null;
-  const [ctx, rates] = await Promise.all([loadContexts([entry]), loadCommissionRates()]);
-  return buildRow(entry, ctx, rates, scope.isSuperAdmin);
+  const [row] = await buildRows([entry], scope.isSuperAdmin);
+  // Linked rows (original ↔ reverse, prepayment ↔ commission / penalty).
+  const linked = await PaymentLedgerEntry.find({
+    $and: [
+      match,
+      { _id: { $ne: entry._id } },
+      {
+        $or: [
+          { linkedEntryId: entry._id },
+          ...(entry.linkedEntryId ? [{ _id: entry.linkedEntryId }] : []),
+        ],
+      },
+    ],
+  })
+    .limit(50)
+    .lean();
+  row.detail.linkedRows = (await buildRows(linked, scope.isSuperAdmin)).map((r) => ({
+    id: r.id,
+    transactionType: r.transactionType,
+    amount: r.amount,
+    organizerNet: r.organizerNet,
+    status: r.status,
+    capturedAt: r.capturedAt,
+  }));
+  return row;
 }
 
 const csvCell = (v) => {
   if (v === null || v === undefined) return "";
-  const s = String(v);
+  let s = String(v);
+  if (/^[=+@-]/.test(s) && !/^-?\d/.test(s)) s = `'${s}`; // spreadsheet formula guard
   return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const zagreb = (iso) =>
-  iso
-    ? new Date(iso).toLocaleString("sv-SE", { timeZone: "Europe/Zagreb" }).slice(0, 19)
-    : "";
+  iso ? new Date(iso).toLocaleString("sv-SE", { timeZone: "Europe/Zagreb" }).slice(0, 19) : "";
 const money = (v) => (v === null || v === undefined ? "" : Number(v).toFixed(2));
 
-/** CSV of the filtered rows; organizer exports never carry SA columns (#8). */
+// The period is shown as picked on the page: the browser sends its time zone (tz).
+const exportTimeZone = (tz) => {
+  try {
+    if (tz) {
+      new Intl.DateTimeFormat("en-GB", { timeZone: String(tz) });
+      return String(tz);
+    }
+  } catch (_) { /* unknown zone */ }
+  return "Europe/Zagreb";
+};
+const inZone = (d, tz) => (d ? new Date(d).toLocaleString("sv-SE", { timeZone: tz }).slice(0, 16) : "");
+const exportPeriod = (query = {}) => {
+  const tz = exportTimeZone(query.tz);
+  const from = parseDate(query.from || query.startDate);
+  const to = parseDate(query.to || query.endDate);
+  return { tz, from: from && inZone(from, tz), to: to && inZone(to, tz) };
+};
+
+/** e.g. pleis-transactions_2026-11-01_0000_to_2026-12-02_0000.csv (the selected period). */
+const exportFileName = (query = {}) => {
+  const { tz, from, to } = exportPeriod(query);
+  const part = (v) => v.replace(" ", "_").replace(":", "");
+  return `pleis-transactions_${from ? part(from) : "start"}_to_${part(to || inZone(new Date(), tz))}.csv`;
+};
+
+const FILTER_KEYS_IN_HEADER = [
+  "dateBasis", "from", "to", "company", "organization", "module", "transactionType", "status",
+  "refundRelationship", "paymentMethod", "voucherApplied", "settlementTrack", "settlementStatus",
+  "batch", "exclusionReason", "excludedBy", "serviceCompleted", "fiscalizationStatus",
+  "documentStatus", "invoiceRole", "search", "transactionId", "customer", "email",
+];
+
+/**
+ * CSV of the filtered rows (#9, #124, #127). Superadmin rows are grouped
+ * company > organization > module; refunds and penalties are their own rows.
+ * The active filters are written above the header (Filters v5 §2.6).
+ * Organizer exports never carry the superadmin columns (#8).
+ */
 async function exportTransactionsCsv(scope, query = {}) {
   const { match, basisField } = await buildMatch(scope, query);
-  const [entries, rates] = await Promise.all([
-    PaymentLedgerEntry.find(match).sort({ [basisField]: -1, _id: -1 }).limit(50000).lean(),
-    loadCommissionRates(),
-  ]);
-  const ctx = await loadContexts(entries);
-  const rows = entries.map((e) => buildRow(e, ctx, rates, scope.isSuperAdmin));
+  const entries = await PaymentLedgerEntry.find(match).sort({ [basisField]: -1, _id: -1 }).limit(50000).lean();
+  let rows = await buildRows(entries, scope.isSuperAdmin);
+  if (scope.isSuperAdmin) {
+    rows = rows.sort(
+      (a, b) =>
+        String(a.company || "").localeCompare(String(b.company || "")) ||
+        String(a.organization || "").localeCompare(String(b.organization || "")) ||
+        String(a.category).localeCompare(String(b.category)) ||
+        String(b.capturedAt || "").localeCompare(String(a.capturedAt || "")),
+    );
+  }
 
   const columns = [
-    ["Captured at (Europe/Zagreb)", (r) => zagreb(r.capturedAt)],
-    ["Transaction ID", (r) => r.transactionId],
-    ["Order reference", (r) => r.reference],
-    ["Module", (r) => r.category],
-    ["What", (r) => r.subtype],
+    ...(scope.isSuperAdmin ? [["Company", (r) => r.company]] : []),
     ["Organization", (r) => r.organization],
+    ["Module", (r) => r.category],
+    ["Transaction type", (r) => r.transactionType],
+    ["Captured at (Europe/Zagreb)", (r) => zagreb(r.capturedAt)],
+    ["Service completed (payout_eligible_at)", (r) => zagreb(r.dates.payout_eligible_at)],
+    ["Transaction ID", (r) => r.transactionId],
+    ["Ledger ID", (r) => r.id],
+    ["Order reference", (r) => r.reference],
+    ["Description", (r) => r.description],
     ["Buyer", (r) => r.user?.name],
     ["Buyer email", (r) => r.user?.email],
     ["Payment method", (r) => r.paymentMethod],
@@ -537,25 +1026,51 @@ async function exportTransactionsCsv(scope, query = {}) {
         .map((p) => `${p.type === "voucher" ? "Voucher" : METHOD_LABEL[p.type] || p.type} ${money(p.amount)}`)
         .join(" + ")],
     ["Gross EUR", (r) => money(r.amount)],
+    ["Tip EUR", (r) => money(r.tipAmount)],
+    ["Voucher applied EUR", (r) => money(r.voucherAmount)],
+    ["Captured EUR", (r) => money(r.capturedAmount)],
     ["Commission rate %", (r) => (r.commissionRate == null ? "" : r.commissionRate)],
     ["Commission EUR", (r) => money(r.commissionAmount)],
+    ["Processing fee EUR", (r) => money(r.processingFeeAmount)],
     ["Organizer payout EUR", (r) => money(r.organizerNet)],
     ...(scope.isSuperAdmin
       ? [
           ["Service fee EUR", (r) => money(r.serviceFee)],
+          ["Pleis gross EUR", (r) => money(r.pleisGross)],
           ["Gateway cost EUR", (r) => money(r.gatewayCost)],
           ["Pleis net EUR", (r) => money(r.pleisNet)],
+          ["Rate source", (r) => r.detail.moneySplit.rateSource || ""],
         ]
       : []),
-    ["Settlement track", (r) => (r.paymentChannel === "offapp" ? "Off-app" : "Payout")],
-    ["Payout status", (r) => r.settlementStatus],
+    ["Refunded EUR", (r) => money(r.refundedAmount)],
+    ["Refund cause", (r) => r.refundCause || ""],
+    ["Refund reason", (r) => r.refundReason || ""],
+    ["Refund ID", (r) => r.refundNumber || ""],
+    ["Linked transaction", (r) => r.linkedEntryId || ""],
+    ["Settlement track", (r) => r.detail.settlement.track],
+    ["Settlement status", (r) => (r.settlementStatus === "PAID" ? "SETTLED" : r.settlementStatus)],
+    ["Statement", (r) => r.detail.settlement.batch],
+    ["Exclusion reason", (r) => r.detail.settlement.exclusionReason || ""],
     ["Fiscalization status", (r) => r.fiscalizationStatus],
+    ["Document status", (r) => r.documentStatus],
     ["Documents", (r) => r.detail.fiscalization.documents.map((d) => d.number || d.code).join(" ")],
     ["Status", (r) => r.status],
     ["Edited before payment", (r) => (r.edited ? "yes" : "no")],
   ];
 
-  const lines = [columns.map(([h]) => csvCell(h)).join(",")];
+  const active = FILTER_KEYS_IN_HEADER.filter((k) => !["dateBasis", "from", "to"].includes(k))
+    .filter((k) => !isAny(query[k]) && toList(query[k]).length)
+    .map((k) => `${k}=${toList(query[k]).join("|")}`)
+    .join("; ");
+  const period = exportPeriod(query);
+  const lines = [
+    csvCell(`Pleis transactions export · generated ${zagreb(new Date().toISOString())} Europe/Zagreb · ${scope.isSuperAdmin ? "superadmin" : "organizer"} view · ${rows.length} rows`),
+    csvCell(
+      `Period (${query.dateBasis || "captured_at"}): ${period.from || "start"} – ${period.to || "now"} (${period.tz})`,
+    ),
+    csvCell(`Filters: ${active || "none"}`),
+    columns.map(([h]) => csvCell(h)).join(","),
+  ];
   for (const r of rows) lines.push(columns.map(([, f]) => csvCell(f(r))).join(","));
   return `﻿${lines.join("\n")}`;
 }
@@ -564,7 +1079,11 @@ module.exports = {
   DATE_BASIS_FIELD,
   buildMatch,
   buildRow,
+  buildRows,
+  summarize,
+  facets,
   listTransactions,
   getTransaction,
   exportTransactionsCsv,
+  exportFileName,
 };

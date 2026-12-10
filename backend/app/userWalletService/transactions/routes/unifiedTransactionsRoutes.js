@@ -3,6 +3,7 @@ const express = require("express");
 const {
   // createTransaction,
   getTransactions,
+  getWalletHistory,
   getTransactionDetails,
 } = require("../controllers/unifiedTransactionsController");
 const createRateLimiter = require("../../../../helperUtils/rateLimiter");
@@ -19,6 +20,9 @@ const rlDetails = createRateLimiter("UnifiedTransactions/:id");
 
 // List with pagination
 router.get("/", rl, getTransactions);
+
+// Wallet > Transaction history: payments, refunds and points (before /:id)
+router.get("/history", rl, getWalletHistory);
 
 // Get details
 router.get("/:id", rlDetails, getTransactionDetails);

@@ -106,8 +106,20 @@ const eventSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["active", "inactive", "completed", "deleted"],
+      // cancelled: the organizer cancelled the event; every paid ticket purchase is refunded (Monri v1.9 §6.10)
+      enum: ["active", "inactive", "completed", "deleted", "cancelled"],
       default: "active",
+    },
+
+    cancellation: {
+      cancelledAt: { type: Date, default: null },
+      cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+      byRole: { type: String, default: null },
+      byName: { type: String, default: "" },
+      reason: { type: String, default: "" },
+      // Set once every paid purchase has its refund started (approved, pending or declined).
+      refundsDoneAt: { type: Date, default: null },
+      summary: { type: mongoose.Schema.Types.Mixed, default: null },
     },
 
     recurringMeta: {  // only for recurring events

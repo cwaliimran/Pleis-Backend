@@ -769,6 +769,10 @@ const changeUsersReservationsTiming = async ({
   if (bulkOps.length) {
     //TODO notify user about time change
     await ReservationRepo.bulkUpdateUserReservations(bulkOps);
+    // bulkWrite skips the model's socket hooks: tell the apps about the new times.
+    require("../../config/sockets/reservations/reservationSocketEmitter").emitReservationUpdates(
+      updatedDocs.map((r) => r._id),
+    );
   }
 
   const recipientIds = reservations

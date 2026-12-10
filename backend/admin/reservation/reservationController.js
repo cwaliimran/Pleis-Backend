@@ -623,7 +623,7 @@ const updateUserReservationStatus = async (req, res) => {
       res,
       statusCode: 200,
       translationKey: "Reservation_updated_successfully",
-      data: { _id: result.reservation._id, status: result.reservation.status },
+      data: { _id: result.reservation._id, status: result.reservation.status, refund: result.refund || null },
     });
   } catch (error) {
     const readableError = getReadableErrorMessage(error);

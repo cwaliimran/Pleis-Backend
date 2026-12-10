@@ -11,7 +11,7 @@
  */
 const monriRepository = require("./monriRepository");
 const { verifyTransaction } = require("./monriService");
-const { isApprovedMonriResponse } = require("./monriSuccessGuard");
+const { isApprovedMonriResponse, isRefundMonriResponse } = require("./monriSuccessGuard");
 
 async function confirmMonriCapture(orderNumber, { persist = true } = {}) {
   const tx = await monriRepository.findByOrderNumber(orderNumber);
@@ -24,6 +24,10 @@ async function confirmMonriCapture(orderNumber, { persist = true } = {}) {
   } catch (err) {
     console.error(`[monri-capture] capture check failed for ${orderNumber}:`, err.message);
     return { confirmed: false, reason: "capture_check_unavailable" };
+  }
+  if (remote && isRefundMonriResponse(remote)) {
+    console.error(`[monri-capture] ${orderNumber}: Monri's latest transaction is a refund, not a capture`);
+    return { confirmed: false, reason: "refunded_at_monri" };
   }
   if (!remote || !isApprovedMonriResponse(remote)) {
     return { confirmed: false, reason: "capture_not_confirmed" };

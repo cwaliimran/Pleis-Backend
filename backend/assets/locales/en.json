@@ -908,6 +908,8 @@
   "subscription_payment_init_failed": "Subscription payment init failed",
   "live_refund_disabled": "live_refund_disabled",
   "refund_failed": "Refund failed",
+  "refund_not_sent": "Monri could not be reached. Nothing was refunded. Try again.",
+  "refund_unknown": "Monri did not answer. The refund is being checked with Monri.",
   "card_not_found": "Card not found",
   "billing_information_not_found": "Billing information not found",
   "payment_failed": "Payment failed",
@@ -976,5 +978,9 @@
   "legal_documents_fetched": "Legal documents fetched successfully",
   "legal_status_fetched": "Legal status fetched successfully",
   "legal_document_version_outdated": "This document has been updated. Please review the latest version and accept it again.",
-  "loyalty_consent_required": "Please accept data sharing with this organizer to join the club."
+  "loyalty_consent_required": "Please accept data sharing with this organizer to join the club.",
+  "sales_terms_acceptance_required": "Please accept the Sales Terms to continue.",
+  "age_confirmation_required": "Please confirm you are at least 16 years old to continue.",
+  "withdrawal_waiver_required": "Please confirm the right of withdrawal notice for each ticket to continue.",
+  "module_not_in_plan": "This organizer's plan does not include this module."
 }

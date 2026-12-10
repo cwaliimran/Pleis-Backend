@@ -4,6 +4,7 @@ const connection = require("./connection");
 const QUEUE_NAMES = {
   ACTIVE_MENU: "active-menu",
   FISCAL_DOCUMENTS: "fiscal-documents",
+  EVENT_CANCEL_REFUNDS: "event-cancel-refunds",
 };
 
 const activeMenuQueue = new Queue(QUEUE_NAMES.ACTIVE_MENU, {
@@ -28,6 +29,27 @@ const fiscalDocumentsQueue = new Queue(QUEUE_NAMES.FISCAL_DOCUMENTS, {
   },
 });
 
+// Organizer cancelled an event: refund every paid ticket purchase (refunds/eventCancel.js).
+const eventCancelRefundsQueue = new Queue(QUEUE_NAMES.EVENT_CANCEL_REFUNDS, {
+  connection,
+  skipVersionCheck: true,
+  defaultJobOptions: {
+    attempts: 6,
+    backoff: { type: "exponential", delay: 30000 },
+    removeOnComplete: 100,
+    removeOnFail: 500,
+  },
+});
+
+eventCancelRefundsQueue.on("error", (err) => {
+  console.error(`[queue] "${QUEUE_NAMES.EVENT_CANCEL_REFUNDS}" error:`, err.message);
+});
+
+async function enqueueEventCancelRefunds({ eventId, actor }) {
+  // One job per event at a time; a finished job id is reused, so add a time suffix.
+  return eventCancelRefundsQueue.add("refund-event", { eventId: String(eventId), actor }, { jobId: `event-cancel-${eventId}-${Date.now()}` });
+}
+
 activeMenuQueue.on("error", (err) => {
   console.error(`[queue] "${QUEUE_NAMES.ACTIVE_MENU}" error:`, err.message);
 });
@@ -50,4 +72,6 @@ module.exports = {
   activeMenuQueue,
   fiscalDocumentsQueue,
   enqueueFiscalDocument,
+  eventCancelRefundsQueue,
+  enqueueEventCancelRefunds,
 };

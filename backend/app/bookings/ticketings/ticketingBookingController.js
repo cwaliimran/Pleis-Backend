@@ -9,6 +9,9 @@ const { createTicketingBookingService,
 
 const { NotificationTypes } = require("@NotificationsModel");
 const { validateTicketingPayload } = require("./validators/ticketingValidation");
+const { assertCheckoutConsent, logCheckoutConsent, ticketIdsOf } = require("../../../commonModules/legal/checkoutConsent");
+const { assertModule } = require("../../../commonModules/subscriptions/company/moduleAccess");
+const TicketingsModel = require("@TicketingsModel");
 const { checkoutWithTicketsAndReservation } = require("./services/checkoutOrchestratorService");
 const { validateReservationPayload } = require("../../reservations/validators/reservationValidation");
 const { default: mongoose } = require("mongoose");
@@ -26,6 +29,22 @@ const createTicketingBooking = async (req, res) => {
     const { ticketings, paymentDetails, reservation, userBillingInformation = null, promoCode } = req.body;
 
     if (!validateTicketingPayload(req, res)) return;
+
+    // #104 checkout legal block: Sales Terms, 16+ and one withdrawal waiver per ticket.
+    const ticketIds = ticketIdsOf(ticketings);
+    let consent;
+    try {
+      // #18 module gating: ticketing is always on; the reservation part of a combined
+      // checkout needs Reservations in the Company's plan.
+      if (reservation) {
+        const companies = await TicketingsModel.find({ _id: { $in: ticketIds.filter((id) => mongoose.isValidObjectId(id)) } }).distinct("companyOrganizer");
+        await assertModule(companies, "reservations");
+      }
+      consent = await assertCheckoutConsent({ confirmations: req.body.confirmations, ticketIds });
+    } catch (error) {
+      await session.abortTransaction();
+      return sendResponse({ res, statusCode: error.statusCode || 400, translationKey: error.message, data: error.data || null });
+    }
 
     let result;
 
@@ -65,6 +84,21 @@ const createTicketingBooking = async (req, res) => {
         session
       );
     }
+
+    await logCheckoutConsent({
+      user: req.user,
+      req,
+      consent,
+      ticketIds,
+      context: {
+        module: reservation ? "ticketing_reservation" : "ticketing",
+        orderId: String(result?.orderId || result?.order?._id || ""),
+        ...(result?.reservationId || result?.reservation?._id
+          ? { reservationId: String(result.reservationId || result.reservation._id) }
+          : {}),
+      },
+      session,
+    });
 
     await session.commitTransaction();
 
@@ -221,3 +255,20 @@ const updateTicketingBookingProtectionDetails = async (req, res) => {
 };
 
 module.exports = { createTicketingBooking, transferTicketingBooking, getTicketingBookings, getTicketingBookingById, updateTicketingBooking, deleteTicketingBooking, updateTicketingBookingProtectionDetails };
+
+/** POST /quote: the price of a ticket selection, service fee included, before booking. */
+const quoteTicketingBookingController = async (req, res) => {
+  try {
+    const { quoteTicketingBooking } = require("./ticketingBookingService");
+    const { ticketings } = req.body || {};
+    if (!Array.isArray(ticketings) || !ticketings.length) {
+      return sendResponse({ res, statusCode: 400, translationKey: "ticketings_required" });
+    }
+    const data = await quoteTicketingBooking(ticketings, req.user?.timezone);
+    return sendResponse({ res, statusCode: 200, translationKey: "success", data });
+  } catch (error) {
+    const readableError = getReadableErrorMessage(error);
+    return sendResponse({ res, statusCode: readableError.statusCode || 400, translationKey: readableError.message, error });
+  }
+};
+module.exports.quoteTicketingBookingController = quoteTicketingBookingController;

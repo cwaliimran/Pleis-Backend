@@ -12,9 +12,30 @@ const billkoInvoiceSchema = new mongoose.Schema(
         "subscription",
         "commission",
         "refund_storno",
+        // Phase 5 (Billko v3.5 §4.5, §9.5, §9.7, §12): documents of an approved refund,
+        // orderNumber = the reverse ledger row id (§13.2).
+        "ticket_storno", // whole ticket invoice cancelled (POST /invoices/refund)
+        "ticket_correction", // some tickets: create-invoice, transactionType 1
+        "cancel_fee", // guest-cancelled reservation: what Pleis keeps, to the guest
+        "subscription_refund", // subscription invoice refunded (full or partial)
       ],
       required: true,
     },
+    /** original | storno | correction | cancel_fee (Logging Schema v17 billko_invoice_log.invoice_role). */
+    invoiceRole: { type: String, default: "original" },
+    /** 0 Sale, 1 Refund (Billko §11.2). */
+    transactionType: { type: Number, default: 0 },
+    /** The reverse ledger row a refund document belongs to. */
+    reverseEntryId: { type: mongoose.Schema.Types.ObjectId, ref: "PaymentLedgerEntry", default: null, index: true },
+    /** The invoice a storno / correction / refund invoice cancels. */
+    cancelsInvoiceId: { type: mongoose.Schema.Types.ObjectId, ref: "BillkoInvoice", default: null, index: true },
+    /** Cancel fee buyer: reservation_checkout | account_profile (§9.7). */
+    billingSource: { type: String, default: null },
+    /** Commission eRačun (§9.3; Logging Schema v17): set by the Fiscalize run. */
+    fiscalizeRunId: { type: String, default: null, index: true },
+    statementIds: { type: [String], default: undefined },
+    amountDueCents: { type: Number, default: null },
+    amountRetainedCents: { type: Number, default: null },
     seller: {
       type: String,
       enum: ["pleis", "organizer"],

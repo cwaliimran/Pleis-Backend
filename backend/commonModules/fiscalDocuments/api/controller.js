@@ -74,12 +74,46 @@ async function regenerateConfirmationPdf(doc) {
     appDeepLink: buildConfirmationOpenUrl(doc.confirmationNumber),
     documentUrl: doc.pdfFileUrl || "",
     isCancellation: Boolean(doc.cancelsConfirmationId),
-    cancelledConfirmationNumber: "",
+    cancelledConfirmationNumber: doc.__cancelledNumber || "",
   };
   const html = renderPaymentConfirmationHtml(view, { injectActions: false });
   const buffer = await htmlToPdfBuffer(html);
   if (!looksLikePdf(buffer)) return null;
   return { buffer, fileName: `${doc.confirmationNumber}.pdf` };
+}
+
+/** The stored PDF (Billko §10.2), or one regenerated from the record. */
+async function loadConfirmationPdf(doc) {
+  let pdf = null;
+  if (doc.pdfFileUrl) {
+    try {
+      const axios = require("axios");
+      const response = await axios.get(doc.pdfFileUrl, {
+        responseType: "arraybuffer",
+        timeout: 30000,
+      });
+      const buffer = Buffer.from(response.data);
+      if (looksLikePdf(buffer)) {
+        pdf = { buffer, fileName: `${doc.confirmationNumber}.pdf` };
+      }
+    } catch (error) {
+      console.warn("[confirmation] azure PDF fetch failed:", error.message);
+    }
+  }
+  if (!pdf) {
+    if (doc.cancelsConfirmationId && !doc.__cancelledNumber) {
+      const original = await PaymentConfirmation.findById(doc.cancelsConfirmationId).select("confirmationNumber").lean();
+      doc = { ...doc, __cancelledNumber: original?.confirmationNumber || "" };
+    }
+    pdf = await regenerateConfirmationPdf(doc);
+  }
+  return pdf;
+}
+
+/** Billko §10.3: every view / download writes an audit entry. Never blocks the response. */
+function auditDocumentAccess(req, fields) {
+  const { logDocumentAction } = require("./transactionDocuments");
+  logDocumentAction(req, fields).catch((error) => console.warn("[document-audit]", error.message));
 }
 
 async function getConfirmationDocument(req, res) {
@@ -94,7 +128,17 @@ async function getConfirmationDocument(req, res) {
         translationKey: "not_found",
       });
     }
-    if (String(req.query.format).toLowerCase() === "json") {
+    const format = String(req.query.format).toLowerCase();
+    if (format !== "json") {
+      auditDocumentAccess(req, {
+        action: format === "download" ? "download" : "view",
+        documentType: doc.cancelsConfirmationId ? "cancellation_confirmation" : "payment_confirmation",
+        documentId: String(doc._id),
+        documentNumber: doc.confirmationNumber,
+        transactionId: req.query.transaction || null,
+      });
+    }
+    if (format === "json") {
       return sendResponse({
         res,
         statusCode: 200,
@@ -112,25 +156,7 @@ async function getConfirmationDocument(req, res) {
       return res.redirect(doc.pdfFileUrl);
     }
 
-    let pdf = null;
-    if (doc.pdfFileUrl) {
-      try {
-        const axios = require("axios");
-        const response = await axios.get(doc.pdfFileUrl, {
-          responseType: "arraybuffer",
-          timeout: 30000,
-        });
-        const buffer = Buffer.from(response.data);
-        if (looksLikePdf(buffer)) {
-          pdf = { buffer, fileName: `${doc.confirmationNumber}.pdf` };
-        }
-      } catch (error) {
-        console.warn("[confirmation] azure PDF fetch failed:", error.message);
-      }
-    }
-    if (!pdf) {
-      pdf = await regenerateConfirmationPdf(doc);
-    }
+    const pdf = await loadConfirmationPdf(doc);
     if (!pdf) {
       // Legacy HTML-only confirmations issued before Sprint A.
       if (doc.htmlFileUrl) {
@@ -178,6 +204,13 @@ async function getInvoiceDocument(req, res) {
       });
     }
 
+    auditDocumentAccess(req, {
+      action: String(req.query.format).toLowerCase() === "view" ? "view" : "download",
+      documentType: `invoice:${invoice.kind}`,
+      documentId: String(invoice._id),
+      documentNumber: invoice.invoiceNumber || null,
+      transactionId: req.query.transaction || null,
+    });
     const locale = invoice.user?.language;
     const pdf = await fetchInvoicePdf(invoice, { locale });
     if (!pdf) {
@@ -207,6 +240,7 @@ async function getInvoiceDocument(req, res) {
 }
 
 module.exports = {
+  loadConfirmationPdf,
   getConfirmationDocument,
   getInvoiceDocument,
 };

@@ -30,6 +30,19 @@ function getMonriCancelUrl() {
   return requiredEnv("CANCEL_URL");
 }
 
+/**
+ * Web (admin panel) payments return here instead of the app's success / cancel URL:
+ * the backend checks the result, then sends the browser to the admin panel.
+ * Default: SUCCESS_URL / CANCEL_URL with /success → /web-return, /cancel → /web-cancel.
+ */
+function getMonriWebReturnUrl() {
+  return process.env.MONRI_WEB_RETURN_URL || getMonriSuccessUrl().replace(/\/success(\?.*)?$/, "/web-return");
+}
+
+function getMonriWebCancelUrl() {
+  return process.env.MONRI_WEB_CANCEL_URL || getMonriCancelUrl().replace(/\/cancel(\?.*)?$/, "/web-cancel");
+}
+
 function getMonriCurrency() {
   return requiredEnv("MONRI_CURRENCY");
 }
@@ -75,6 +88,8 @@ module.exports = {
   getMonriAuthToken,
   getMonriSuccessUrl,
   getMonriCancelUrl,
+  getMonriWebReturnUrl,
+  getMonriWebCancelUrl,
   getMonriCurrency,
   getMonriLanguage,
   getMonriCountry,

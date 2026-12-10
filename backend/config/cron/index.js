@@ -36,9 +36,6 @@ const {
   PromoCodeExpireCron,
 } = require("./promoCodeValidity/PromoCodeExpire.cron");
 const {
-  runSubscriptionReminderCron,
-} = require("./subScription/subScription.cron");
-const {
   giveAwaysExpireCron,
   giveAwaysExpireAndWinnerCron,
 } = require("./giveAways/giveAwaysExpireAndWinnerCron.cron");
@@ -114,12 +111,31 @@ const startCrons = () => {
     } catch (err) {
       console.error("[order-expiry] run failed:", err.message);
     }
+    // Orders still unpaid at the venue's closing time of their day are closed.
+    try {
+      const { closeUnpaidOrdersAfterClosing } = require("../../commonModules/menuItemsAndOrders/unpaidOrderClosingService");
+      await closeUnpaidOrdersAfterClosing();
+    } catch (err) {
+      console.error("[order-closing] run failed:", err.message);
+    }
     // Refunds Monri declined (retried once after 24 h) or that waited for
     // MONRI_LIVE_REFUND_ENABLED. Unknown Monri answers are left to operations.
     try {
       await retryDueMenuOrderRefunds();
     } catch (err) {
       console.error("[order-refund] retry run failed:", err.message);
+    }
+    // Refund engine v1.9 (REFUNDS_V19_ENABLED; no-op while off): not-delivered
+    // retries and the live-switch wait, then refunds with an unknown Monri answer.
+    try {
+      const { retryDueRefunds, resolveUnknownRefunds } = require("../../commonModules/paymentsIntegrations/refunds/refundEngine");
+      await retryDueRefunds();
+      await resolveUnknownRefunds();
+      // Cancelled events whose ticket refunds are not all started (EVENT_CANCEL_REFUNDS_ENABLED).
+      const { resumeEventCancelRefunds } = require("../../commonModules/paymentsIntegrations/refunds/eventCancel");
+      await resumeEventCancelRefunds();
+    } catch (err) {
+      console.error("[refund] cron run failed:", err.message);
     } finally {
       await releaseLock(lockKey, lock);
     }
@@ -221,6 +237,28 @@ const startCrons = () => {
   });
 
   /* ======================================================
+     Company subscriptions (Subscription spec v3.5 §8): due periods, grace,
+     reminders on days 1, 5 and 9, end of grace. Daily 06:05 Europe/Zagreb.
+     ====================================================== */
+  cron.schedule(
+    "5 6 * * *",
+    async () => {
+      const lockKey = "cron:subscription-billing";
+      const lock = await acquireLock(lockKey, 600);
+      if (!lock) return;
+      try {
+        const { runSubscriptionBilling } = require("../../commonModules/subscriptions/company/subscriptionBillingJob");
+        await runSubscriptionBilling();
+      } catch (err) {
+        console.error("[subscription-billing] run failed:", err.message);
+      } finally {
+        await releaseLock(lockKey, lock);
+      }
+    },
+    { timezone: "Europe/Zagreb" },
+  );
+
+  /* ======================================================
      ⏳ CRON 5: Global Challenge expiring soon reminders (every hour)
      ====================================================== */
   cron.schedule("0 * * * *", async () => {
@@ -280,20 +318,9 @@ const startCrons = () => {
   //   ====================================================== */
   // cron.schedule("*/3 * * * * *", async () => {
     //5 seconds for testing
-    cron.schedule("0 * * * *", async () => { // run every 1 hour for production
-    const lockKey = "cron:subscription-reminder";
-    const lock = await acquireLock(lockKey, 50);
-
-    if (!lock) return;
-      
-    try {
-      await runSubscriptionReminderCron();
-    } catch (err) {
-      console.error("Subscription reminder cron error:", err);
-    } finally {
-      await releaseLock(lockKey, lock);
-    }
-  });
+  // Retired: the old activeSubscription swap and reminders. Company subscriptions
+  // (Subscription spec v3.5) are renewed, put in grace and ended by the daily
+  // subscription-billing cron (commonModules/subscriptions/company/subscriptionBillingJob.js).
 
   ///* ======================================================
   //   🕛 CRON 8: Giveaways expiry (every minute)

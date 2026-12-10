@@ -750,8 +750,10 @@ const getSuggestedLoyaltyClubsForUser = async ({
 }) => {
 
   const joinedClubIds = await getUserJoinedClubs(userId);
+  // Only companies whose plan includes Loyalty are listed as clubs.
+  const loyaltyCompanyIds = await require("../../commonModules/subscriptions/company/moduleAccess").companyIdsWithModule("loyalty");
   const filter = {
-    _id: { $nin: joinedClubIds },
+    _id: { $nin: joinedClubIds, $in: loyaltyCompanyIds },
     "accountState.status": "active",
     "accountState.userType": "organizer",
     // accountState can stay active while the company itself is suspended.
@@ -793,10 +795,13 @@ const getSuggestedLoyaltyClubsForHome = async ({
   const joinedClubs = await getUserJoinedClubs(userId);
   const joinedClubIds = joinedClubs.map(c => c.companyOrganizer);
 
-  const nearbyCompanyIds = await getCompanyOrganizersWithinRadius({
-    userLocation,
-    radiusKm
-  });
+  const [nearbyAll, loyaltyCompanyIds] = await Promise.all([
+    getCompanyOrganizersWithinRadius({ userLocation, radiusKm }),
+    // Only companies whose plan includes Loyalty are listed as clubs.
+    require("../../commonModules/subscriptions/company/moduleAccess").companyIdsWithModule("loyalty"),
+  ]);
+  const withLoyalty = new Set(loyaltyCompanyIds.map(String));
+  const nearbyCompanyIds = nearbyAll.filter((id) => withLoyalty.has(String(id)));
 
   if (!nearbyCompanyIds.length) {
     return {

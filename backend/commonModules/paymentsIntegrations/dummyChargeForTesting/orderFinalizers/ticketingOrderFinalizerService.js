@@ -19,6 +19,9 @@ const { emitMenuOrderPaymentSockets } = require("@socketIo/orders/orderSocketEmi
 const {
   recordPaidCaptureLedger,
 } = require("../../ledger/ledgerWriter");
+const {
+  maybeEnqueueTicketingDocuments,
+} = require("../../../fiscalDocuments/fiscalTiming");
 
 /**
  * Ticketing Order Finalizer
@@ -69,9 +72,54 @@ const ticketingOrderFinalizerService = async ({ orderId, result }) => {
       }
     );
 
-    // If null → already processed by another webhook
+    // If null → already processed by another webhook, or the order was closed
+    // (expired / cancelled) before Monri captured it.
     if (!order) {
+      // Late capture (Monri v1.9 §6.4): money captured on a closed ticket order.
+      // Record it, never issue tickets, and refund it in full after commit.
+      let lateCapture = false;
+      if (result.status === "paid") {
+        const closed = await TicketingOrders.findOneAndUpdate(
+          {
+            _id: orderId,
+            status: "cancelled",
+            "paymentDetails.paymentStatus": { $nin: ["paid", "refunded"] },
+          },
+          {
+            $set: {
+              "paymentDetails.paymentStatus": "paid",
+              "paymentDetails.transactionId": result.transactionId || null,
+              ...(result.paymentMethod && { "paymentDetails.paymentMethod": result.paymentMethod }),
+            },
+          },
+          { new: true, session },
+        );
+        lateCapture = Boolean(closed);
+        if (closed) order = closed;
+      }
       await session.commitTransaction();
+      if (lateCapture) {
+        console.error(`[late_capture] ticket order ${orderId} was closed when Monri captured it — refunding`);
+        await syncMonriTransactionStatus(orderId, "paid", {
+          ...(result.transactionId && { monriTransactionId: String(result.transactionId) }),
+        }).catch((err) => console.error("[monri-sync] ticket late capture:", err.message));
+        const { refundLateCapture } = require("../../refunds/lateCapture");
+        fireAndForget(
+          refundLateCapture({
+            module: "TICKETING",
+            orderId,
+            transactionId: result.transactionId || null,
+            paymentMethod: result.paymentMethod,
+            ledger: {
+              organization: order.organization,
+              companyOrganizer: order.companyOrganizer,
+              user: order.user,
+              amount: order.orderPricing?.total,
+            },
+          }),
+          "TICKET_LATE_CAPTURE_REFUND",
+        );
+      }
       return;
     }
 
@@ -170,7 +218,7 @@ const ticketingOrderFinalizerService = async ({ orderId, result }) => {
         throw new Error(trx.message || "wallet_update_failed");
       }
 
-      // Success: tickets marked valid. Fiscal invoices enqueue on staff check-in.
+      // Success: tickets marked valid. Documents are queued after commit.
     }
 
     // =====================================================
@@ -301,8 +349,8 @@ const ticketingOrderFinalizerService = async ({ orderId, result }) => {
         }),
         "LEDGER_TICKETING_CAPTURE",
       );
-      // ticketing_invoices: deferred to first paid-ticket check-in (fiscalTiming)
-      // ordering / reservation confirmations: enqueued at payment in their finalizers
+      // Payment confirmation + both Billko invoices at payment (Billko v3.5 §1.3).
+      maybeEnqueueTicketingDocuments(order);
     }
 
     if (order.orderPricing?.total && order.orderPricing.total > 0) {

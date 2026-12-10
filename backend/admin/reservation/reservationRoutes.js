@@ -22,6 +22,7 @@ const createRateLimiter = require("../../helperUtils/rateLimiter");
 const auth = require("../../middlewares/authMiddleware");
 const roleMiddleware = require("../../middlewares/roleMiddleware");
 
+const { requireModule } = require("../../commonModules/subscriptions/company/moduleAccess");
 const router = express.Router();
 
 router.use(auth);
@@ -37,7 +38,7 @@ router.post(
 );
 
 // Create a new Reservation
-router.post("/", auth,roleMiddleware(["admin", "staff", "organizer", "manager"]), createReservation);
+router.post("/", auth,roleMiddleware(["admin", "staff", "organizer", "manager"]), requireModule("reservations"), createReservation); // #18: new offerings need Reservations in the plan
 router.use("/user", require("../../app/reservations/reservationRoutes"));
 router.post(
   "/preferences",
@@ -78,6 +79,13 @@ router.put("/change-timing", roleMiddleware(["admin", "staff", "organizer", "man
 
 // Update an existing Reservation
 router.put("/:id", roleMiddleware(["admin", "staff", "organizer", "manager"]), updateReservation);
+// what cancelling a confirmed reservation costs (refund, fees, penalty)
+router.get(
+  "/:id/cancel-preview",
+  roleMiddleware(["admin", "staff", "organizer", "manager"]),
+  apiRateLimiter,
+  require("../../commonModules/reservations/reservationCancelPreviewRoute").cancelPreviewHandler,
+);
 // cancel user reservation
 router.put("/updateStatus/:id/:value", roleMiddleware(["admin", "staff", "organizer", "manager"]), updateUserReservationStatus);
 

@@ -194,6 +194,15 @@ const getEventDetails = async (req, res) => {
 
     data.event.isFavorite = isFavoriteEvent;
     data.reservations = reservations;
+
+    // #18 / #88 module gating: only offer what the organizer's plan includes.
+    // Emptying the lists hides the Tickets / Reservations sections in every app version.
+    const { getActiveModules } = require("../../commonModules/subscriptions/company/moduleAccess");
+    const companyId = data.event.companyOrganizer?._id || data.event.companyOrganizer || data.event.creator?._id || data.event.creator;
+    const activeModules = await getActiveModules(companyId);
+    data.activeModules = activeModules;
+    if (!activeModules.includes("ticketing")) data.ticketings = [];
+    if (!activeModules.includes("reservations")) data.reservations = [];
     data.announcements.giveaways = giveaway.Giveaways;
     data.reviews = reviews||{};
     return sendResponse({

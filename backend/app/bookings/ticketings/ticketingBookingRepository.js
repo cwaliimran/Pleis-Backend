@@ -1,6 +1,7 @@
 const { TicketingBookings } = require("@TicketingBookingsModel");
 const { getModelCounts } = require("@dbUtils/queryUtil");
 const { default: mongoose } = require("mongoose");
+const { normalizeBookingCode } = require("@utils/bookingCodeUtil");
 
 const createTicketingBooking = async (data) => {
   const ticketingBooking = new TicketingBookings(data);
@@ -102,7 +103,8 @@ const getTicketingBookings = async (query = {}, options = {}) => {
 
 
 const getTicketingBookingById = async (id) => {
-  // Frontend may send MongoDB _id or human-readable ticketBookingId (e.g. TBK-XXXXXX)
+  // Frontend may send MongoDB _id or human-readable ticketBookingId, with or
+  // without its prefix (TBK-XXXXXX, TBKXXXXXX or XXXXXX)
   const isObjectId =
     typeof id === "string" &&
     mongoose.Types.ObjectId.isValid(id) &&
@@ -110,7 +112,7 @@ const getTicketingBookingById = async (id) => {
 
   const match = isObjectId
     ? { _id: new mongoose.Types.ObjectId(id) }
-    : { ticketBookingId: String(id).toUpperCase() };
+    : { ticketBookingId: normalizeBookingCode(id, "TBK") };
 
   const result = await TicketingBookings.aggregate([
     // 1️⃣ Match booking by _id or ticketBookingId

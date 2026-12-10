@@ -127,6 +127,13 @@ async function applyMailgunDeliveryEvent({
 
   const doc = await PaymentConfirmation.findOne(query);
   if (!doc) {
+    // Not a confirmation's first send: a confirmation resend or a refund email.
+    if (messageId) {
+      const other =
+        (await applyToConfirmationResend(messageId, deliveryStatus)) ||
+        (await applyToRefundEmail(messageId, deliveryStatus));
+      if (other) return other;
+    }
     return { updated: false, reason: "not_found" };
   }
 
@@ -160,6 +167,54 @@ async function applyMailgunDeliveryEvent({
     confirmationNumber: doc.confirmationNumber,
     deliveryStatus,
   };
+}
+
+/** delivered never overrides bounced (same rule as the first send). */
+const nextStatus = (current, incoming) => (current === "bounced" && incoming === "delivered" ? current : incoming);
+
+async function applyToConfirmationResend(messageId, deliveryStatus) {
+  const doc = await PaymentConfirmation.findOne({ "resends.messageId": messageId });
+  if (!doc) return null;
+  const resend = doc.resends.find((r) => r.messageId === messageId);
+  const status = nextStatus(resend.deliveryStatus, deliveryStatus);
+  if (status === resend.deliveryStatus) {
+    return { updated: false, reason: status === deliveryStatus ? "already_applied" : "bounce_sticks", confirmationNumber: doc.confirmationNumber, deliveryStatus: status, resend: true };
+  }
+  resend.deliveryStatus = status;
+  // The latest send decides the confirmation's delivery status.
+  const latest = doc.resends.filter((r) => r.ok).slice(-1)[0];
+  if (latest?.messageId === messageId) doc.deliveryStatus = nextStatus(doc.deliveryStatus, deliveryStatus);
+  await doc.save();
+  return { updated: true, confirmationNumber: doc.confirmationNumber, deliveryStatus: status, resend: true };
+}
+
+/** Refund email "Odluka o povratu sredstava": first send or a resend (phase 4). */
+async function applyToRefundEmail(messageId, deliveryStatus) {
+  const PaymentLedgerEntry = require("../../paymentsIntegrations/ledger/PaymentLedgerEntry.model");
+  const first = await PaymentLedgerEntry.findOne({ "refund.emailMessageId": messageId }, { refund: 1 }).lean();
+  if (first) {
+    const status = nextStatus(first.refund.emailDeliveryStatus, deliveryStatus);
+    if (status === first.refund.emailDeliveryStatus) {
+      return { updated: false, reason: status === deliveryStatus ? "already_applied" : "bounce_sticks", refundNumber: first.refund.number, deliveryStatus: status };
+    }
+    await PaymentLedgerEntry.updateOne({ _id: first._id }, { $set: { "refund.emailDeliveryStatus": status } });
+    return { updated: true, refundNumber: first.refund.number, deliveryStatus: status };
+  }
+  const resent = await PaymentLedgerEntry.findOne({ "refund.emailResends.messageId": messageId }, { refund: 1 }).lean();
+  if (!resent) return null;
+  const resends = resent.refund.emailResends || [];
+  const latest = resends.filter((r) => r.ok).slice(-1)[0];
+  const current = resends.find((r) => r.messageId === messageId)?.deliveryStatus;
+  const status = nextStatus(current, deliveryStatus);
+  if (status === current) {
+    return { updated: false, reason: status === deliveryStatus ? "already_applied" : "bounce_sticks", refundNumber: resent.refund.number, deliveryStatus: status, resend: true };
+  }
+  const set = { "refund.emailResends.$[r].deliveryStatus": status };
+  if (latest?.messageId === messageId) {
+    set["refund.emailDeliveryStatus"] = nextStatus(resent.refund.emailDeliveryStatus, deliveryStatus);
+  }
+  await PaymentLedgerEntry.updateOne({ _id: resent._id }, { $set: set }, { arrayFilters: [{ "r.messageId": messageId }] });
+  return { updated: true, refundNumber: resent.refund.number, deliveryStatus: status, resend: true };
 }
 
 async function mailgunDeliveryWebhook(req, res) {

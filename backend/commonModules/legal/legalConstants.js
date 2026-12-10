@@ -79,7 +79,18 @@ const LOYALTY_CONSENT_VERSION = "1";
 const loyaltyConsentText = (organizerName) =>
   `I agree that my data will be shared with ${organizerName || "this organizer"}.`;
 
+// Checkout legal block (Requirement Set #104, spec 1.2): checkbox texts with no stored
+// document are versioned here; bump the version whenever the wording changes.
+const CHECKOUT_CONSENT_TEXTS = Object.freeze({
+  age_16: { version: "1", text: "I confirm I am at least 16 years old." },
+  withdrawal_waiver: {
+    version: "1",
+    text: "I understand that the right of withdrawal does not apply to this ticket because it is for an event on a specific date and time.",
+  },
+});
+
 module.exports = {
+  CHECKOUT_CONSENT_TEXTS,
   LEGAL_DOCUMENT_TYPES,
   CONSENT_TYPES,
   CONSENT_ACTIONS,

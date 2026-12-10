@@ -178,14 +178,25 @@ const processPaymentWebhook = async ({
     }
   }
 
-  // Late capture on a closed menu order: the finalizer refunds it. No staff
-  // socket, no ledger capture, no ordering confirmation (Monri v1.4 §3.3).
+  // Late capture on a closed menu order / reservation / ticket order: the
+  // finalizer records it and refunds it (late_capture). No staff socket, no
+  // ledger capture here, no confirmation (Monri v1.4 §3.3, v1.9 §6.4).
   let lateCaptureOnClosedOrder = false;
   if (orderType === "menuorders" && result.status === "paid") {
     const closed = await MenuOrders.findById(orderId).select("status paymentStatus").lean();
     lateCaptureOnClosedOrder =
       ["expired", "cancelled", "rejected"].includes(closed?.status) ||
       closed?.paymentStatus === "refunded";
+  }
+  if (orderType === "userreservations" && result.status === "paid") {
+    const { UserReservations } = require("@UserReservationsModel");
+    const closed = await UserReservations.findById(orderId).select("status").lean();
+    lateCaptureOnClosedOrder = ["cancelled", "rejected"].includes(closed?.status);
+  }
+  if (orderType === "ticketingbookings" && result.status === "paid") {
+    const { TicketingOrders } = require("@TicketingOrdersModel");
+    const closed = await TicketingOrders.findById(orderId).select("status").lean();
+    lateCaptureOnClosedOrder = closed?.status === "cancelled";
   }
 
   if (!lateCaptureOnClosedOrder) {
@@ -226,8 +237,9 @@ const processPaymentWebhook = async ({
       subscription: "subscription_invoice",
       menuorders: "ordering_confirmation",
       userreservations: "reservation_confirmation",
+      ticketingbookings: "ticketing_invoices",
     }[orderType];
-    // ticketing_invoices: check-in (fiscalTiming). ordering/reservation also enqueued in finalizers.
+    // Also enqueued in the finalizers; the jobId makes the second add a no-op.
     if (fiscalKind) {
       fireAndForget(
         enqueueFiscalDocument({ kind: fiscalKind, orderId }),

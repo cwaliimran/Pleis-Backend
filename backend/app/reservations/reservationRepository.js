@@ -3,6 +3,7 @@ const Reservations = require("@ReservationsModel");
 const { UserReservations, CAPACITY_CONSUMING_STATUSES } = require("@UserReservationsModel");
 const { User } = require("@UserModel");
 const mongoose = require("mongoose");
+const { normalizeBookingCode } = require("@utils/bookingCodeUtil");
 const { reservationsFormatter } = require("./formaters/reservationFormetter");
 const Organizations = require("@OrganizationModel");
 const { getUserInterestsIdsForRecommendation } = require("../usersManagement/usersRepository");
@@ -889,6 +890,22 @@ const createReservation = async (data, session) => {
 
   /* ---------- Save reservation ---------- */
   data.amount = finalReservationAmount;
+  // The free cancellation window is the one in force at booking (Monri v1.9 §7),
+  // not whatever the venue sets later.
+  {
+    const ReservationPreferences = require("@ReservationPreferencesModel");
+    const prefs = await ReservationPreferences.findOne({ organization: data.organizationId })
+      .select("cancellationPolicy")
+      .session(session)
+      .lean();
+    const policy = prefs?.cancellationPolicy || null;
+    data.reservationSnapshot = {
+      ...(data.reservationSnapshot || {}),
+      cancellationPolicy: policy
+        ? { status: policy.status || null, hoursBeforeReservation: Number(policy.hoursBeforeReservation) || 0 }
+        : null,
+    };
+  }
   const userReservation = new UserReservations(data);
 
   await userReservation.save({ session });
@@ -944,6 +961,10 @@ const createReservation = async (data, session) => {
       pointsPerEuro: 10,
       bonusPoints: data.reservationSnapshot.bonusPoints,
     };
+    // #18 module gating: no club points without Loyalty in the Company's plan (global points stay).
+    if (!(await require("../../commonModules/subscriptions/company/moduleAccess").hasModule(userReservation.companyOrganizer, "loyalty"))) {
+      companyPoints = { ...companyPoints, base: 0, total: 0, bonusPoints: 0 };
+    }
 
     let globalPoints = {
       base: data.reservationSnapshot.bonusPoints,
@@ -1411,7 +1432,8 @@ const getUserReservations = async ({ timezone, page, limit, userId, date }) => {
 };
 
 const getUserReservationDetails = async (id) => {
-  // Frontend may send MongoDB _id or human-readable bookingId (e.g. RSV-XXXXXX)
+  // Frontend may send MongoDB _id or human-readable bookingId, with or without
+  // its prefix (RSV-XXXXXX, RSVXXXXXX or XXXXXX)
   const isObjectId =
     typeof id === "string" &&
     mongoose.Types.ObjectId.isValid(id) &&
@@ -1419,7 +1441,7 @@ const getUserReservationDetails = async (id) => {
 
   const match = isObjectId
     ? { _id: new mongoose.Types.ObjectId(id) }
-    : { bookingId: String(id).toUpperCase() };
+    : { bookingId: normalizeBookingCode(id, "RSV") };
 
   try {
     const pipeline = [

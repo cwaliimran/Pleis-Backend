@@ -33,6 +33,7 @@ const {
   assertRefundablePayoutState,
 } = require("../../../commonModules/menuItemsAndOrders/orderRefundService");
 const { guestOrderStatusBodyKey } = require("../../../commonModules/menuItemsAndOrders/orderNotificationCopy");
+const { markOrderingServiceCompleted } = require("../../../commonModules/paymentsIntegrations/ledger/ledgerEvents");
 
 const getDateRange = (period) => {
   const now = new Date();
@@ -431,6 +432,8 @@ const updateOrderDetailsService = async ({ orderId, data, assertScope }) => {
   }
 
   await order.save();
+  // v17 payout_eligible_at: ordering is eligible once delivered (paid or not).
+  await markOrderingServiceCompleted(order);
 
   let refund = null;
   if (refundAfterSave) {

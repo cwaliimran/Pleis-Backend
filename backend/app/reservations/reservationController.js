@@ -20,6 +20,8 @@ const {
 } = require("../../commonModules/paymentsIntegrations/dummyChargeForTesting/orderFinalizers/reservationOrderFinalizerService");
 const { UserReservations } = require("@UserReservationsModel");
 const { reservationsFormatter } = require("./formaters/reservationFormetter");
+const { assertCheckoutConsent, logCheckoutConsent } = require("../../commonModules/legal/checkoutConsent");
+const { assertModule, companyOfOrganization } = require("../../commonModules/subscriptions/company/moduleAccess");
 
 const createReservation = async (req, res) => {
   const session = await mongoose.startSession();
@@ -33,6 +35,33 @@ const createReservation = async (req, res) => {
     const normalizedReservation = validateReservationPayload(req, res, req.body);
     if (!normalizedReservation) return;
     let userId = req?.user.userType === "user" ? req.user._id : null;
+
+    // #18 module gating: no new reservations without Reservations in the Company's plan.
+    if (req.user.userType !== "admin") {
+      try {
+        const companyId =
+          (await companyOfOrganization(normalizedReservation.organizationId || req.body.organizationId)) ||
+          normalizedReservation.companyOrganizer ||
+          req.body.companyOrganizer;
+        await assertModule(companyId, "reservations");
+      } catch (error) {
+        await session.abortTransaction();
+        return sendResponse({ res, statusCode: error.statusCode || 403, translationKey: error.message, data: error.data || null });
+      }
+    }
+
+    // #104 checkout legal block (Sales Terms + 16+). Checked up front when the app sends
+    // it; a reservation that goes straight to payment cannot be created without it.
+    const hasConfirmations = !!userId && req.body.confirmations != null;
+    let consent = null;
+    if (hasConfirmations) {
+      try {
+        consent = await assertCheckoutConsent({ confirmations: req.body.confirmations });
+      } catch (error) {
+        await session.abortTransaction();
+        return sendResponse({ res, statusCode: error.statusCode || 400, translationKey: error.message, data: error.data || null });
+      }
+    }
     // if (normalizedReservation.firstName || normalizedReservation.lastName) {
     //   userId = null; // Set userId to null if the user is not logged in
     // }
@@ -53,6 +82,21 @@ const createReservation = async (req, res) => {
         res,
         statusCode: 409,
         translationKey: result.error || result.message || "Reservation_creation_failed",
+      });
+    }
+
+    if (userId && result.reservation?.status === "pendingPayment" && !consent) {
+      // Paid checkout: the Sales Terms / 16+ ticks are mandatory (#104).
+      await session.abortTransaction();
+      return sendResponse({ res, statusCode: 400, translationKey: "sales_terms_acceptance_required" });
+    }
+    if (consent) {
+      await logCheckoutConsent({
+        user: req.user,
+        req,
+        consent,
+        context: { module: "reservation", reservationId: String(result.reservation?._id || "") },
+        session,
       });
     }
 
@@ -363,6 +407,22 @@ const cancelReservation = async (req, res) => {
   }
 };
 
+const getCancelPreview = async (req, res) => {
+  if (!validateParams(req, res, { pathParams: ["id"], objectIdFields: ["id"] })) return;
+  try {
+    const data = await reservationService.getCancelPreview(req.params.id, req.user._id);
+    return sendResponse({ res, statusCode: 200, translationKey: "success", data });
+  } catch (error) {
+    const readableError = getReadableErrorMessage(error);
+    return sendResponse({
+      res,
+      statusCode: error.statusCode || readableError.statusCode || 500,
+      translationKey: readableError.message,
+      error,
+    });
+  }
+};
+
 const getReservationSlots = async (req, res) => {
   const { date, organization } = req.query;
   const userId = req.user._id;
@@ -440,6 +500,7 @@ module.exports = {
   transferReservation,
   acceptReservationChange,
   cancelReservation,
+  getCancelPreview,
   getReservationSlots,
   getTodayReservationVoucher,
 };

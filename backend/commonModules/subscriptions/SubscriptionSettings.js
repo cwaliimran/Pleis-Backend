@@ -39,9 +39,21 @@ const commissionSchema = new mongoose.Schema({
   orderingCommission: { type: Number, default: 0 },
   ticketingCommission: { type: Number, default: 0 },
   reservationCommission: { type: Number, default: 0 },
-  /** Tip (napojnica) commission on ordering tips — used by payout split. */
+  /**
+   * Processing fee (Subscription v3.5 §1.1): % of the amount Pleis actually
+   * captures, ordering and reservations only. Empty → platform default
+   * (PLEIS_PROCESSING_RATE, else 1.5 % as in the prototype).
+   */
+  processingFee: { type: Number, default: undefined },
+  /** Reservation commission floor and cap, EUR (Price Management "Reservation floor & cap"). */
+  reservationCommissionFloor: { type: Number, default: undefined },
+  reservationCommissionCap: { type: Number, default: undefined },
+  /**
+   * RETIRED by Subscription v3.0 §1.1: the tip carries the processing fee and no
+   * commission, and off-app orders carry the ordering commission. No longer read
+   * by the ledger (stored values are kept).
+   */
   tipCommission: { type: Number, default: 0 },
-  /** Off-app / cash ordering commission — used by off-app fiscalize batch. */
   offAppOrderingCommission: { type: Number, default: 0 },
 });
 // ---------------------------------------------------------
@@ -55,8 +67,24 @@ const subscriptionSettingsSchema = new mongoose.Schema(
 
     multiOrgPricing: multiOrgPricingSchema,      // fixed multi-org pricing object
 
-    yearlyDiscount: yearlyDiscountSchema,        // simple single value object
+    yearlyDiscount: yearlyDiscountSchema,        // term discount, Annual and Two-year alike (spec v3.5 §1)
     commissions: commissionSchema,                // commission object
+
+    // Subscription spec v3.5 §1, §1.1, §4 (Price Management order: billing setup fee,
+    // module pricing with the ticketing service fee, commission rates with the
+    // processing fee, floor & cap and free allowance, discounts).
+    billingSetupFee: { type: Number, default: undefined }, // EUR, one-time per Company
+    ticketingServiceFee: {
+      _id: false,
+      rate: { type: Number, default: undefined }, // %
+      fix: { type: Number, default: undefined }, // EUR
+      vat: { type: Number, default: undefined }, // %
+    },
+    freeAllowance: {
+      _id: false,
+      reservations: { type: Number, default: undefined }, // per Company and calendar month
+      orders: { type: Number, default: undefined },
+    },
   },
   {
     timestamps: true,

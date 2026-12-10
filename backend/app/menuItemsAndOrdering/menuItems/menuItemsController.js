@@ -49,11 +49,15 @@ const getMenuItemsV2 = async (req, res) => {
       timezone: req.user?.timezone,
       organization,
     });
+    // #18 module gating: the menu stays visible; new orders need Ordering in the Company's plan.
+    const { hasModule, companyOfOrganization } = require("../../../commonModules/subscriptions/company/moduleAccess");
+    const companyId = await companyOfOrganization(organizationDetails?._id || organization);
+    const orderingAvailable = companyId ? await hasModule(companyId, "ordering") : true;
     return sendResponse({
       res,
       statusCode: 200,
       translationKey: "menu_items_fetched_successfully",
-      data: { organization: organizationDetails, recommended, menu, combos },
+      data: { organization: organizationDetails, recommended, menu, combos, orderingAvailable },
     });
   } catch (error) {
     const readableError = getReadableErrorMessage(error);

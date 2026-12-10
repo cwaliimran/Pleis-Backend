@@ -35,6 +35,15 @@ const getOrganizationProfileData = async (req, res) => {
 
 
 
+    // #18 / #88 module gating: tell the app which modules this venue's Company has.
+    if (result?.data) {
+      const { getActiveModules } = require("../../commonModules/subscriptions/company/moduleAccess");
+      const creator = result.data.orgProfileInfo?.creator;
+      const activeModules = await getActiveModules(creator?._id || creator);
+      result.data.activeModules = activeModules;
+      if (!activeModules.includes("reservations") && Array.isArray(result.data.reservations)) result.data.reservations = [];
+    }
+
     return sendResponse({
       res,
       statusCode: 200,

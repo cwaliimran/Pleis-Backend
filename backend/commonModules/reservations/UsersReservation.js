@@ -274,6 +274,9 @@ const UserReservationsSchema = new mongoose.Schema(
       },
       discountAmount: { type: Number, default: 0 },
       usedAmount: { type: Number, default: 0 },
+      // Why the voucher closed early (Logging Schema v17 resolution_reason):
+      // guest_cancel_in_window | organizer_cancel, set when its prepayment is refunded.
+      resolutionReason: { type: String, default: null },
       // Legacy field; reservation_confirmation + PLS voucher now issue at payment
       // (reservation finalizer / webhook). Ordering with voucher issues ordering_confirmation.
       fiscalDocumentEnqueuedAt: { type: Date, default: null },
@@ -296,6 +299,15 @@ UserReservationsSchema.index({
   userId: 1,
   "timingSlots.dateTimeSlots.timeSlots.startTime": 1,
 });
+
+// Module pages (Reservations history): the scope's reservations by slot or creation.
+UserReservationsSchema.index({ organizationId: 1, "timingSlots.dateTimeSlots.timeSlots.startTime": -1 });
+UserReservationsSchema.index({ organizationId: 1, createdAt: -1 });
+
+// Live RESERVATION_UPDATE to the guest app, staff app and admin panel on every write.
+require("../../config/sockets/reservations/reservationSocketEmitter").attachReservationSocketHooks(
+  UserReservationsSchema,
+);
 
 const UserReservations = mongoose.model("UserReservations", UserReservationsSchema);
 

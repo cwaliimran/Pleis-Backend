@@ -590,7 +590,9 @@ const createMissing = async (toCreate, { companyOrganizer, actorId, organization
     for (const name of names) {
       let doc;
       if (ref === "menu") {
-        doc = await Menus.create({ title: name, organization, creator: owner, startDate: new Date(), status: "active" });
+        // Stay inactive so the venue's current active menu is not replaced on
+        // import — staff activate the new menu when they're ready.
+        doc = await Menus.create({ title: name, organization, creator: owner, startDate: new Date(), status: "inactive" });
       } else if (ref === "subCategory") {
         const last = await MenuSubcategory.findOne({ companyOrganizer: owner }).sort({ order: -1 }).select("order").lean();
         doc = await MenuSubcategory.create({ companyOrganizer: owner, title: name, order: (last?.order || 0) + 1, status: "active" });
