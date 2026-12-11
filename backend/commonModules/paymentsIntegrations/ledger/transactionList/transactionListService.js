@@ -165,24 +165,19 @@ async function orderIdsWithDocuments({ from, to, invoiceKinds }) {
 async function buildMatch(scope, query = {}) {
   const and = [];
 
-  // Scope. Organizer / manager: their organizations (+ the organizer's own
-  // subscription payments). Super admin: global, or the chosen company.
-  if (!scope.isSuperAdmin) {
-    const orgs = scope.organizations || [];
-    const or = [{ organization: { $in: orgs } }];
-    if (!scope.isManager && scope.companyOrganizer) {
+  // Scope. A company (the organizer's own, or the one a super admin picked):
+  // its organizations + its own subscription payments, which carry no
+  // organization. Picked organizations: only their rows. Manager: their
+  // organizations only. Super admin with nothing picked: global.
+  if (!scope.isSuperAdmin || scope.organizations) {
+    const or = [{ organization: { $in: scope.organizations || [] } }];
+    if (!scope.isManager && scope.companyOrganizer && !scope.organizationsNarrowed) {
       or.push({
         module: "SUBSCRIPTION",
         companyOrganizer: new ObjectId(String(scope.companyOrganizer)),
       });
     }
-    and.push({ $or: or });
-  } else {
-    if (scope.organizations) and.push({ organization: { $in: scope.organizations } });
-    const company = query.company || query.companyOrganizer;
-    if (!isAny(company) && ObjectId.isValid(String(company))) {
-      and.push({ companyOrganizer: new ObjectId(String(company)) });
-    }
+    and.push(or.length > 1 ? { $or: or } : or[0]);
   }
   const organization = query.organization;
   if (!isAny(organization) && ObjectId.isValid(String(organization)) && !scope.organizations) {
@@ -981,7 +976,7 @@ const exportFileName = (query = {}) => {
 };
 
 const FILTER_KEYS_IN_HEADER = [
-  "dateBasis", "from", "to", "company", "organization", "module", "transactionType", "status",
+  "dateBasis", "from", "to", "companyOrganizer", "company", "organizations", "organization", "module", "transactionType", "status",
   "refundRelationship", "paymentMethod", "voucherApplied", "settlementTrack", "settlementStatus",
   "batch", "exclusionReason", "excludedBy", "serviceCompleted", "fiscalizationStatus",
   "documentStatus", "invoiceRole", "search", "transactionId", "customer", "email",
