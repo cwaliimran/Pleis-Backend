@@ -599,6 +599,11 @@ function settlementNoteOf(entry, now = new Date()) {
   const eligible = entry.payoutEligibleAt ? new Date(entry.payoutEligibleAt) : null;
   switch (entry.payoutStatus) {
     case "HELD":
+      if (entry.module === "RESERVATION") {
+        return eligible
+          ? `HELD — funds held until the free cancellation window closes ${zagrebShort(eligible)}`
+          : "HELD — funds held until the free cancellation window closes";
+      }
       return eligible ? `HELD — funds held until the event ends ${zagrebShort(eligible)}` : "HELD — funds held until the event ends";
     case "PAID":
       return `Settled ${zagrebShort(entry.payoutPaidAt) || ""}${entry.statementId ? ` · ${entry.statementId}` : ""}`.trim();
@@ -640,7 +645,9 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
 
   const gross = split.grossCents != null ? split.grossCents : split.receivedCents;
   const commissioned = entry.module !== "SUBSCRIPTION";
-  const commissionRate = commissioned ? ratePct(split.rates?.commission) : null;
+  // A reservation prepayment carries no commission; the rate belongs on its
+  // reservation_commission row, written at check-in or no-show (Payout v16 §2.2).
+  const commissionRate = commissioned && transactionType !== "reservation_purchase" ? ratePct(split.rates?.commission) : null;
   const processingRate = ratePct(split.rates?.processing);
   const refundedCents = Math.round(Number(entry.refundedBaseCents) || 0);
   const status =
@@ -684,7 +691,10 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
     voucherAmount: centsToEuro(split.voucherAppliedCents || 0),
     commissionRate,
     commissionAmount: commissioned ? centsToEuro(split.commissionCents) : null,
-    processingFeeAmount: centsToEuro(split.processingFeeCents || 0),
+    processingFeeAmount: centsToEuro(
+      (split.processingFeeCents || 0) +
+        (entry.refund?.causedBy === "organizer" ? Math.round(Number(entry.refund?.processingFeeCents) || 0) : 0),
+    ),
     organizerNet: commissioned ? centsToEuro(split.organizerNetCents) : null,
     refundedAmount: centsToEuro(refundedCents),
     refundCause: entry.refund?.causedBy || null,
@@ -730,6 +740,14 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
         ...(split.tipCents ? { tipAmount: centsToEuro(split.tipCents) } : {}),
         ...(split.voucherAppliedCents ? { voucherAmount: centsToEuro(split.voucherAppliedCents) } : {}),
         capturedAmount: centsToEuro(split.capturedCents),
+        // Reverse row (Payout v16 §2.4, prototype v12.8): P2 charged to the organizer,
+        // or both processing fees kept from the guest as the cancel fee.
+        ...(entry.refund?.causedBy === "organizer" && entry.refund?.processingFeeCents
+          ? { refundProcessingFeeAmount: centsToEuro(entry.refund.processingFeeCents) }
+          : {}),
+        ...(entry.refund?.causedBy === "guest" && entry.refund?.guestRetainedCents
+          ? { cancelFeeAmount: centsToEuro(entry.refund.guestRetainedCents) }
+          : {}),
       },
       paymentComposition: payment.composition,
       parties: {
@@ -772,7 +790,9 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
 
   // Superadmin-only figures (Filters v5 §2.5; #8). Never attached for an organizer.
   if (isSuperAdmin) {
-    const pleisGross = feeModel.pleisGrossCents(split);
+    // On an organizer-caused reverse row Pleis also earns P2 (refund_processing_fee_cents).
+    const refundP2 = entry.refund?.causedBy === "organizer" ? Math.round(Number(entry.refund?.processingFeeCents) || 0) : 0;
+    const pleisGross = feeModel.pleisGrossCents(split) + refundP2;
     row.pleisNet = centsToEuro(split.pleisNetCents);
     row.pleisGross = centsToEuro(pleisGross);
     row.serviceFee = centsToEuro(split.serviceFeeCents || 0);
@@ -819,6 +839,10 @@ async function summarize(match, isSuperAdmin) {
         captured: { $sum: { $ifNull: ["$capturedCents", 0] } },
         commission: { $sum: { $ifNull: ["$commissionCents", 0] } },
         processing: { $sum: { $ifNull: ["$processingFeeCents", 0] } },
+        // P2 of organizer-caused reverse rows: what the organizer pays for the refund.
+        refundProcessing: {
+          $sum: { $cond: [{ $eq: ["$refund.causedBy", "organizer"] }, { $ifNull: ["$refund.processingFeeCents", 0] }, 0] },
+        },
         serviceFee: { $sum: { $ifNull: ["$serviceFeeCents", 0] } },
         gateway: { $sum: { $ifNull: ["$gatewayCostCents", 0] } },
         organizerNet: { $sum: { $ifNull: ["$organizerNetCents", 0] } },
@@ -827,18 +851,18 @@ async function summarize(match, isSuperAdmin) {
       },
     },
   ]);
-  const t = agg || { count: 0, gross: 0, captured: 0, commission: 0, processing: 0, serviceFee: 0, gateway: 0, organizerNet: 0, pleisNet: 0, provisional: 0 };
+  const t = agg || { count: 0, gross: 0, captured: 0, commission: 0, processing: 0, refundProcessing: 0, serviceFee: 0, gateway: 0, organizerNet: 0, pleisNet: 0, provisional: 0 };
   const out = {
     count: t.count,
     gross: centsToEuro(t.gross),
     captured: centsToEuro(t.captured),
     commission: centsToEuro(t.commission),
-    processingFee: centsToEuro(t.processing),
+    processingFee: centsToEuro(t.processing + t.refundProcessing),
     organizerNet: centsToEuro(t.organizerNet),
     provisionalRows: t.provisional,
   };
   if (isSuperAdmin) {
-    out.pleisGross = centsToEuro(t.commission + t.processing + t.serviceFee);
+    out.pleisGross = centsToEuro(t.commission + t.processing + t.refundProcessing + t.serviceFee);
     out.pleisNet = centsToEuro(t.pleisNet);
     out.serviceFee = centsToEuro(t.serviceFee);
     out.gatewayCost = centsToEuro(t.gateway);
@@ -909,9 +933,15 @@ async function listTransactions(scope, query = {}) {
 async function getTransaction(scope, id) {
   if (!ObjectId.isValid(String(id))) return null;
   const { match } = await buildMatch(scope, {});
-  const entry = await PaymentLedgerEntry.findOne({
-    $and: [match, { $or: [{ _id: new ObjectId(String(id)) }, { orderId: new ObjectId(String(id)) }] }],
-  }).lean();
+  const oid = new ObjectId(String(id));
+  // A ledger row id, else an order id: its purchase row first (a reservation's
+  // commission and penalty rows share the reservation's orderId).
+  const entry =
+    (await PaymentLedgerEntry.findOne({ $and: [match, { _id: oid }] }).lean()) ||
+    (await PaymentLedgerEntry.findOne({
+      $and: [match, { orderId: oid, transactionType: { $not: /_refund$|_commission$|_penalty$/ } }],
+    }).lean()) ||
+    (await PaymentLedgerEntry.findOne({ $and: [match, { orderId: oid }] }).lean());
   if (!entry) return null;
   const [row] = await buildRows([entry], scope.isSuperAdmin);
   // Linked rows (original ↔ reverse, prepayment ↔ commission / penalty).

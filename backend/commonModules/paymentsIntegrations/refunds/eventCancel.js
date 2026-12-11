@@ -170,13 +170,15 @@ async function queueEventRefunds(eventId, actor = {}) {
     eventId: String(eventId),
     actor: { userId: actor.userId ? String(actor.userId) : null, role: actor.role || "system", name: actor.name || "", via: actor.via || null },
   };
+  // Start the refunds here at once, so they never depend on a worker being up
+  // (Q&A-4 #9). The queued job and the 5-minute cron are the retry path; every
+  // purchase has its own idempotency key, so a second pass starts nothing twice.
+  setImmediate(() => refundEventPurchases(payload).catch((e) => console.error("[event-cancel] inline", e.message)));
   try {
     const { enqueueEventCancelRefunds } = require("../../../bullmq/queues");
     await enqueueEventCancelRefunds(payload);
   } catch (err) {
-    // No queue: run here; the cron picks up whatever is left.
-    console.error("[event-cancel] queue unavailable, running inline:", err.message);
-    setImmediate(() => refundEventPurchases(payload).catch((e) => console.error("[event-cancel] inline", e.message)));
+    console.error("[event-cancel] queue unavailable, the cron retries what is left:", err.message);
   }
 }
 
@@ -186,7 +188,9 @@ async function queueEventRefunds(eventId, actor = {}) {
  */
 async function refundEventPurchases({ eventId, actor = {} }) {
   const event = await loadEvent(eventId);
-  if (!event || event.status !== "cancelled") return { skipped: "event_not_cancelled" };
+  // Not in this database: fail loudly rather than finish a job that refunded nothing.
+  if (!event) throw Object.assign(new Error(`event_not_found:${eventId}`), { code: "event_not_found" });
+  if (event.status !== "cancelled") return { skipped: "event_not_cancelled" };
   const { Event, TicketingOrders, TicketingBookings } = models();
   const refundActor = {
     userId: actor.userId || null,
@@ -199,7 +203,23 @@ async function refundEventPurchases({ eventId, actor = {} }) {
   const summary = { started: 0, approved: 0, pending: 0, declined: 0, blocked: 0, failed: 0, alreadyRefunded: 0, freeTicketsCancelled: 0 };
   const failures = [];
   for (const p of await paidPurchases(event._id)) {
-    if (!p.original || p.original.paymentChannel === "offapp") continue;
+    if (p.original?.paymentChannel === "offapp") continue;
+    if (!p.original && p.paymentStatus === "paid") {
+      // Paid before its ledger row existed: write the row now (idempotent), then refund it.
+      try {
+        const { recordPaidCaptureLedger } = require("../ledger/ledgerWriter");
+        await recordPaidCaptureLedger({ orderId: p.orderId, orderType: "ticketingbookings", module: "TICKETING", paymentStatus: "paid", notes: "written at event cancel" });
+        p.original = await loadOriginal({ module: "TICKETING", orderId: p.orderId });
+      } catch (err) {
+        console.error(`[event-cancel] ledger row ${p.orderId}:`, err.message);
+      }
+    }
+    if (!p.original) {
+      // A paid purchase without its ledger row cannot be refunded: never skip it silently.
+      summary.blocked += 1;
+      failures.push({ orderId: String(p.orderId), code: "no_ledger_row" });
+      continue;
+    }
     try {
       const attempt = await startRefund({
         originalEntryId: p.original._id,

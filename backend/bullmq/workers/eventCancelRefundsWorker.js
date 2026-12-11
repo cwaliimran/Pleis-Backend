@@ -1,6 +1,6 @@
 const { Worker } = require("bullmq");
 const connection = require("../connection");
-const { QUEUE_NAMES } = require("../queues");
+const { QUEUE_NAMES, prefix } = require("../queues");
 
 /** Refunds every paid ticket purchase of a cancelled event (refunds/eventCancel.js). */
 const eventCancelRefundsWorker = new Worker(
@@ -9,7 +9,7 @@ const eventCancelRefundsWorker = new Worker(
     const { refundEventPurchases } = require("../../commonModules/paymentsIntegrations/refunds/eventCancel");
     return refundEventPurchases(job.data);
   },
-  { connection, skipVersionCheck: true, concurrency: 1 },
+  { connection, prefix, skipVersionCheck: true, concurrency: 1 },
 );
 
 eventCancelRefundsWorker.on("completed", (job, result) => {

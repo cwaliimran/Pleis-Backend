@@ -1,6 +1,6 @@
 const { Worker, UnrecoverableError } = require("bullmq");
 const connection = require("../connection");
-const { QUEUE_NAMES } = require("../queues");
+const { QUEUE_NAMES, prefix } = require("../queues");
 const {
   handleSuccessfulPayment,
 } = require("../../commonModules/fiscalDocuments/jobs/documentService");
@@ -49,6 +49,7 @@ const fiscalDocumentsWorker = new Worker(
   },
   {
     connection,
+    prefix,
     skipVersionCheck: true,
     concurrency: 3,
   },

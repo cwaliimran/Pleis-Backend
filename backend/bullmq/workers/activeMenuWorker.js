@@ -1,6 +1,6 @@
 const { Worker } = require("bullmq");
 const connection = require("../connection");
-const { QUEUE_NAMES } = require("../queues");
+const { QUEUE_NAMES, prefix } = require("../queues");
 const mongoose = require("mongoose");
 const Menus = require("@MenusModel");
 
@@ -90,6 +90,7 @@ const activeMenuWorker = new Worker(
   },
   {
     connection,
+    prefix,
     skipVersionCheck: true,
     concurrency: 5,
   },

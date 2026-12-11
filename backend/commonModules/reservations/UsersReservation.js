@@ -152,8 +152,9 @@ const UserReservationsSchema = new mongoose.Schema(
       at: { type: Date, default: null },
       by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
       venue: { type: mongoose.Schema.Types.ObjectId, ref: "Organizations", default: null },
-      // staff = staff app / staff action, admin = admin panel, guest = app check-in, scan = reservation QR
-      via: { type: String, enum: [null, "staff", "admin", "guest", "scan"], default: null },
+      // staff = staff app / staff action, admin = admin panel, guest = app check-in, scan = reservation QR,
+      // auto = checked in by the system 48 h after the slot ended (Payout v16 §2.2, checkin_source auto)
+      via: { type: String, enum: [null, "staff", "admin", "guest", "scan", "auto"], default: null },
     },
     noShowRecord: {
       at: { type: Date, default: null },
