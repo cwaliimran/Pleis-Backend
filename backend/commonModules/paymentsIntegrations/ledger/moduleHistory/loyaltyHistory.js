@@ -112,13 +112,17 @@ const oids = (list) => list.map(oid).filter(Boolean);
 
 /* ------------------------------------------------------------------- scope */
 
-/** The entries the caller may see: null for everything (superadmin). */
+/**
+ * The entries the caller may see: null for everything (superadmin with no
+ * company picked). A company covers its organizations and its club-wide
+ * entries; once organizations are picked, only theirs.
+ */
 function visibilityClause(scope) {
-  if (scope.isSuperAdmin) return null;
-  const or = [];
   const company = oid(scope.companyOrganizer);
+  if (scope.isSuperAdmin && !company && !scope.organizations) return null;
+  const or = [];
   // A manager sees their organizations only; the organizer the whole club too.
-  if (company && !scope.isManager) or.push({ companyOrganizer: company });
+  if (company && !scope.isManager && !scope.organizationsNarrowed) or.push({ companyOrganizer: company });
   const orgs = oids((scope.organizations || []).map(String));
   if (orgs.length) or.push({ organization: { $in: orgs } });
   return or.length ? { $or: or } : { _id: { $exists: false } };
