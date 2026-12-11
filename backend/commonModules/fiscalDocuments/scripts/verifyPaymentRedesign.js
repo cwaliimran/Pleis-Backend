@@ -345,7 +345,7 @@ function stepSourceGates() {
   assert(
     !ticketFinalizer.includes("Your tickets are confirmed") &&
       !ticketFinalizer.includes("ticketConfirmationEmailTemplate"),
-    "paid ticketing finalizer has no legacy ticket confirmation (fiscal + PC instead)",
+    "paid ticketing finalizer has no legacy ticket confirmation (Billko invoices instead)",
   );
   const plainConfirm = readSrc(
     "backend/helperUtils/plainConfirmationEmailService.js",
@@ -374,17 +374,17 @@ function stepSourceGates() {
       ).includes("maybeSendFreeReservationConfirmation"),
     "plain confirms hooked on free ticket / €0 order / free reservation paths",
   );
+  // Q&A-4 #4: tickets get the two Billko invoices only — no payment confirmation.
   assert(
-    ticketing.includes("issuePaymentConfirmation") &&
-      ticketing.includes('module: "TICKETING"') &&
-      ticketing.includes("mapTicketingItems"),
-    "ticketing job also issues payment confirmation with ticket/event items",
+    !ticketing.includes("issuePaymentConfirmation(") &&
+      ticketing.includes("confirmation: null"),
+    "ticketing job issues no payment confirmation (Billko invoices only)",
   );
   assert(
     ticketing.includes("isBillkoFiscalizeEnabled") &&
       ticketing.includes("fiscalize disabled — skipping ticketing invoices") &&
       ticketing.includes("getOrganizerParty"),
-    "ticketing job skips Billko invoices when BILLKO_FISCALIZE_ENABLED is off; PC still runs",
+    "ticketing job skips Billko invoices when BILLKO_FISCALIZE_ENABLED is off",
   );
   assert(
     ticketFinalizer.includes("ticketFailedEmailTemplate"),

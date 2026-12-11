@@ -40,6 +40,23 @@ module.exports = {
     labelOrder: "Order",
     labelInvoices: "Invoice numbers",
   },
+  // Subscription invoice (Pleis → organizer company), sent once it is fiscalized.
+  subscriptionInvoiceEmailSubject: (numbers) =>
+    numbers ? `Pleis subscription invoice (${numbers})` : "Pleis subscription invoice",
+  subscriptionInvoiceEmail: {
+    title: "Your subscription invoice",
+    heading: "Your subscription invoice is ready",
+    intro:
+      "Thank you for your payment. The invoice for your Pleis subscription is attached as a PDF file.",
+    attachNote:
+      "Please keep the attached PDF for your records. Your subscription and its invoices are in the Partner Dashboard under Subscription.",
+    footer: "Need help? Write to us at",
+    preheader: (numbers) =>
+      numbers ? `Your subscription invoice (${numbers}) is attached.` : "Your subscription invoice is attached.",
+    labelVenue: "Company",
+    labelOrder: "Payment",
+    labelInvoices: "Invoice number",
+  },
   // Legacy one-line body kept for any leftover callers
   invoiceEmailBody:
     "<p>The fiscalized invoices for your purchase are attached.</p>",

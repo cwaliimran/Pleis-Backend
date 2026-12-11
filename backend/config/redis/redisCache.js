@@ -77,12 +77,16 @@ async function getJson(key) {
 /**
  * LOCKS
  */
+// Locks are per environment (database): a cron of one deployment must never
+// skip because a deployment on another database holds the same lock.
+const lockKeyOf = (key) => `lock:${require("./redisNamespace").redisNamespace()}:${key}`;
+
 async function acquireLock(key, ttl = 5) {
   if (!isRedisUp()) return null;
 
   try {
     const token = Date.now().toString();
-    const ok = await redis.set(`lock:${key}`, token, "NX", "EX", ttl);
+    const ok = await redis.set(lockKeyOf(key), token, "NX", "EX", ttl);
     return ok ? token : null;
   } catch {
     return null;
@@ -93,7 +97,7 @@ async function releaseLock(key, token) {
   if (!isRedisUp()) return;
 
   try {
-    const lk = `lock:${key}`;
+    const lk = lockKeyOf(key);
     const val = await redis.get(lk);
     if (val === token) await redis.del(lk);
   } catch (_) { }

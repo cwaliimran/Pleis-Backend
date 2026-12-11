@@ -141,7 +141,42 @@ const requireModule = (module) => async (req, res, next) => {
   }
 };
 
+/**
+ * Gated modules the Company has a history in: data of its own (reservations, orders,
+ * loyalty members or rewards) or a paid plan that held the module. Q&A-4 #2: a module
+ * that is off AND has no history (a new Company on the free plan) is locked whole in
+ * the Partner Dashboard; one with history keeps its pages and data read-only.
+ */
+async function modulesWithHistory(companyId) {
+  if (!companyId || !mongoose.isValidObjectId(String(companyId))) return [];
+  const id = new mongoose.Types.ObjectId(String(companyId));
+  const safe = (p) => p.then(Boolean).catch(() => false);
+  const Organizations = require("@OrganizationModel");
+  const orgIds = (await Organizations.find({ creator: id }).select("_id").lean().catch(() => [])).map((o) => o._id);
+  const { UserReservations } = require("@UserReservationsModel");
+  const MenuOrders = require("@OrdersModel");
+  const ClubMembers = require("@ClubMembersModel");
+  const Reward = require("@RewardModel");
+  const SubscriptionChangeLog = require("./SubscriptionChangeLog.model");
+  const paidWith = (m) => safe(SubscriptionChangeLog.exists({ companyId: id, changeTypes: "payment", "after.modules": m }));
+  const [res, ord, loyMembers, loyRewards, paidRes, paidOrd, paidLoy] = await Promise.all([
+    safe(UserReservations.exists({ companyOrganizer: id })),
+    orgIds.length ? safe(MenuOrders.exists({ organization: { $in: orgIds } })) : false,
+    safe((ClubMembers.default || ClubMembers.ClubMembers || ClubMembers).exists({ companyOrganizer: id })),
+    safe((Reward.default || Reward.Reward || Reward).exists({ companyOrganizer: id })),
+    paidWith("reservations"),
+    paidWith("ordering"),
+    paidWith("loyalty"),
+  ]);
+  return [
+    ...(ord || paidOrd ? ["ordering"] : []),
+    ...(res || paidRes ? ["reservations"] : []),
+    ...(loyMembers || loyRewards || paidLoy ? ["loyalty"] : []),
+  ];
+}
+
 module.exports = {
+  modulesWithHistory,
   ALWAYS_ON,
   GATED_MODULES,
   activeModulesOf,

@@ -427,6 +427,29 @@ const startCrons = () => {
   });
 
   /* ======================================================
+     🪑 Reservations (every 15 minutes) — Payout v16 §2.2
+     Automatic check-in 48 h after the slot ends (writes the
+     reservation commission row) and HELD → PENDING for
+     prepayments whose free cancellation window has closed.
+     ====================================================== */
+  cron.schedule("7-59/15 * * * *", async () => {
+    const lockKey = "cron:reservation-settlement";
+    const lock = await acquireLock(lockKey, 600);
+    if (!lock) return;
+    try {
+      const { runReservationSettlementJobs } = require("../../commonModules/reservations/reservationAutoCheckIn");
+      const summary = await runReservationSettlementJobs();
+      if (summary.checkedIn || summary.released || summary.failed) {
+        console.log("[reservation-settlement]", JSON.stringify(summary));
+      }
+    } catch (err) {
+      console.error("[reservation-settlement] run failed:", err.message);
+    } finally {
+      await releaseLock(lockKey, lock);
+    }
+  });
+
+  /* ======================================================
      🧾 CRON: Document reconciliation (daily at 03:30)
      #25 / Billko v2.9 §13.3 — reports any document for a
      payment that never reached a captured state, and any

@@ -231,6 +231,7 @@ function renderTicketingInvoiceEmailHtml({
   orderReference,
   invoiceNumbers,
   appDeepLink,
+  copyKey = "invoiceEmail",
 }) {
   const fs = require("fs");
   const path = require("path");
@@ -241,7 +242,7 @@ function renderTicketingInvoiceEmailHtml({
     resolvePleisSupportEmail,
   } = require("../../../config/CONSTANTS");
   const copy = getCopy(resolveLocale(locale));
-  const ie = copy.invoiceEmail;
+  const ie = copy[copyKey] || copy.invoiceEmail;
   const numbers = invoiceNumbers || "";
   const templatePath = path.join(__dirname, "../templates/invoice-email.html");
   let html = fs.readFileSync(templatePath, "utf8");
@@ -392,7 +393,89 @@ async function maybeEmailTicketingInvoicePdfs(orderNumber, userId) {
   return { sent: false, reason: "mailgun_failed" };
 }
 
+/**
+ * Subscription invoice (Billko §9; Q&A-4 #10): the fiscalized invoice PDF is
+ * emailed once to the contract holder (else the Company account). It is a copy
+ * for the organizer; the legal B2B eRačun delivery is Billko's (§9.1).
+ */
+async function maybeEmailSubscriptionInvoicePdf(invoice) {
+  if (!invoice || invoice.kind !== "subscription") return { sent: false, reason: "not_subscription" };
+  if (invoice.pdfEmailedAt) return { sent: false, reason: "already_emailed" };
+  if (!invoice.billkoId || !invoice.invoiceNumber) return { sent: false, reason: "not_issued_yet" };
+
+  const BillkoInvoice = require("../models/BillkoInvoice.model");
+  const companyId = invoice.companyOrganizer || invoice.user;
+  let holderId = companyId;
+  let companyName = "";
+  try {
+    const CompanySubscription = require("../../subscriptions/company/CompanySubscription.model");
+    const sub = await CompanySubscription.findOne({ companyId }).select("contractHolderUserId").lean();
+    if (sub?.contractHolderUserId) holderId = sub.contractHolderUserId;
+    const { User } = require("../../../models/UserModel");
+    const company = await User.findById(companyId).select("companyDetails.name firstName lastName").lean();
+    companyName = company?.companyDetails?.name || [company?.firstName, company?.lastName].filter(Boolean).join(" ");
+  } catch {
+    /* fall back to the company account */
+  }
+  let customer = await resolveCustomerEmail(holderId);
+  if (!customer.email && String(holderId) !== String(companyId)) customer = await resolveCustomerEmail(companyId);
+  if (!customer.email) {
+    console.error("[billko] subscription invoice email not sent: no email", invoice.orderNumber);
+    return { sent: false, reason: "email_missing" };
+  }
+
+  // Claim first, so a Billko callback and the job never send it twice.
+  const claimed = await BillkoInvoice.findOneAndUpdate(
+    { _id: invoice._id, pdfEmailedAt: null },
+    { $set: { pdfEmailedAt: new Date() } },
+    { new: true },
+  );
+  if (!claimed) return { sent: false, reason: "already_emailed" };
+
+  const { getCopy, resolveLocale } = require("../locales");
+  const locale = resolveLocale(customer.language);
+  const copy = getCopy(locale);
+  let pdf = null;
+  try {
+    pdf = await generateInvoicePdf(claimed, { locale });
+    await storeInvoicePdfIfAvailable(Object.assign(claimed, { __pdfBuffer: pdf.buffer, __pdfFileName: pdf.fileName }), { locale });
+  } catch (error) {
+    console.warn("[billko] subscription invoice PDF failed:", error.message);
+  }
+  if (!pdf) {
+    await BillkoInvoice.updateOne({ _id: invoice._id }, { $set: { pdfEmailedAt: null } });
+    return { sent: false, reason: "pdf_not_available" };
+  }
+  const attachment = buildInvoicePdfAttachment({ buffer: pdf.buffer, fileName: pdf.fileName || claimed.pdfFileName, invoiceNumber: claimed.invoiceNumber });
+
+  const { resolvePleisWeb, resolveMailFrom, resolvePleisSupportEmail } = require("../../../config/CONSTANTS");
+  const html = renderTicketingInvoiceEmailHtml({
+    locale,
+    venueName: companyName,
+    orderReference: claimed.orderNumber,
+    invoiceNumbers: claimed.invoiceNumber,
+    appDeepLink: process.env.ADMIN_PANEL_URL || resolvePleisWeb(),
+    copyKey: "subscriptionInvoiceEmail",
+  });
+  const { sendEmailViaMailgun } = require("../../../helperUtils/emailUtil");
+  const subject = (copy.subscriptionInvoiceEmailSubject || copy.invoiceEmailSubject)(claimed.invoiceNumber);
+  const result = await sendEmailViaMailgun(customer.email, subject, html, {
+    fromEmail: resolveMailFrom(),
+    replyTo: resolvePleisSupportEmail(),
+    attachments: [attachment],
+  });
+  if (result?.success) {
+    console.log("[billko] subscription invoice email sent to", customer.email, "order", claimed.orderNumber);
+    return { sent: true, to: customer.email };
+  }
+  // Not sent: release the claim so the next callback / sweeper run tries again.
+  await BillkoInvoice.updateOne({ _id: invoice._id }, { $set: { pdfEmailedAt: null } });
+  console.error("[billko] subscription invoice email Mailgun failed:", result?.error?.message || result?.error);
+  return { sent: false, reason: "mailgun_failed" };
+}
+
 module.exports = {
+  maybeEmailSubscriptionInvoicePdf,
   looksLikePdf,
   invoicePdfFilename,
   stripPdfPayload,

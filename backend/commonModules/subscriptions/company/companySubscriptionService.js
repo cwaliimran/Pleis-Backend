@@ -188,6 +188,15 @@ async function viewOf(sub, { role, D, now = new Date() } = {}) {
     plan: { modules: plan.modules, orgs: plan.orgs, contract: plan.contract },
     // Modules in force right now (#18 / #88 gating): ticketing always, the rest when in a paid plan.
     activeModules: require("./moduleAccess").activeModulesOf(sub, D),
+    // Gated modules off with no history of their own: locked whole in the Partner Dashboard (Q&A-4 #2).
+    lockedModules: await (async () => {
+      const access = require("./moduleAccess");
+      const active = access.activeModulesOf(sub, D);
+      const off = access.GATED_MODULES.filter((m) => !active.includes(m));
+      if (!off.length) return [];
+      const history = await access.modulesWithHistory(sub.companyId).catch(() => off);
+      return off.filter((m) => !history.includes(m));
+    })(),
     renewalMode: sub.renewalMode,
     status: sub.status,
     billingState: sub.billingState,

@@ -193,3 +193,32 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
     row is EXCLUDED with CHARGEBACK_AFTER_PAYOUT for the manual adjustment.
     Code: refundRoutes.js POST /chargeback; refundEngine.js startRefund (channel chargeback),
     applyApproved (keeps it EXCLUDED); refundEligibility.js (superadmin only).
+
+7. Q&A-4 rules (11.12.2026)
+
+7.1 Reservation prepayment: the purchase row is HELD (never EXCLUDED) until the free
+    cancellation window closes, then PENDING. Commission on it is 0. The Pleis commission is
+    its own row (res_commission:<reservationId>, organizer −commission, Pleis +commission,
+    nothing captured), written at check-in, at auto check-in (48 h after the last slot ends
+    while still confirmed) or at no-show. Base = prepayment captured − refunded base.
+    Code: ledgerWriter.js initialPayoutFields; ledger/reservationCommissionRow.js;
+    reservationStatusService.js changeReservationStatus; reservationAutoCheckIn.js (cron
+    cron:reservation-settlement, every 15 min); scripts/migrateReservationSettlement.js.
+
+7.2 Refund caused by the organizer: the organizer pays the processing fee twice (the original
+    purchase's fee stays, plus the refund's processing fee P2 on its reverse row). Pleis keeps
+    the gap between what it charged and what Monri billed (e.g. 0.42 − 0.28 = 0.14). The
+    transaction drawer shows P2 as "Processing fee of the refund · organizer" and, for a
+    guest-caused refund, the kept cancel fee as "Cancel fee · kept from the guest".
+    Code: transactionListService.js moneySplit / summarize (refund.processingFeeCents,
+    refund.guestRetainedCents).
+
+7.3 Cancelled event: refunds run straight away in the API process and are also queued; a
+    paid purchase with no ledger row gets its row written first, then is refunded. Queues and
+    cron locks carry a per-database namespace so two environments sharing one Redis never take
+    each other's jobs.
+    Code: refunds/eventCancel.js queueEventRefunds / refundEventPurchases;
+    config/redis/redisNamespace.js; bullmq/queues.js; redisCache.js acquireLock.
+
+7.4 Tickets get the two Billko invoices only, no payment confirmation.
+    Code: fiscalDocuments/jobs/documentService.js issueTicketingInvoices.

@@ -34,6 +34,22 @@ module.exports = {
     labelOrder: "Narudžba",
     labelInvoices: "Brojevi računa",
   },
+  subscriptionInvoiceEmailSubject: (numbers) =>
+    numbers ? `Račun za Pleis pretplatu (${numbers})` : "Račun za Pleis pretplatu",
+  subscriptionInvoiceEmail: {
+    title: "Račun za pretplatu",
+    heading: "Račun za vašu pretplatu je spreman",
+    intro:
+      "Hvala na uplati. Račun za vašu Pleis pretplatu nalazi se u privitku kao PDF datoteka.",
+    attachNote:
+      "Sačuvajte PDF za svoju evidenciju. Pretplata i njezini računi nalaze se u Partner Dashboardu pod Pretplata.",
+    footer: "Trebaš pomoć? Piši nam na",
+    preheader: (numbers) =>
+      numbers ? `Račun za pretplatu (${numbers}) je u privitku.` : "Račun za pretplatu je u privitku.",
+    labelVenue: "Tvrtka",
+    labelOrder: "Uplata",
+    labelInvoices: "Broj računa",
+  },
   invoiceEmailBody:
     "<p>U privitku su fiskalizirani računi za vašu kupnju.</p>",
   invoicePdf: {

@@ -182,8 +182,23 @@ const changeReservationStatus = async ({
     );
   }
 
-  if (nextStatus === STATUS.CHECKED_IN) {
+  if (nextStatus === STATUS.CHECKED_IN && via !== "auto") {
     fireAndForget(recordEventCheckins(updated, now), "RESERVATION_EVENT_CHECKIN");
+  }
+
+  // Payout v16 §2.2: the reservation commission arises at check-in or no-show,
+  // as its own ledger row. A failure is logged and never undoes the status change.
+  if (nextStatus === STATUS.CHECKED_IN || nextStatus === STATUS.NO_SHOW) {
+    try {
+      const { recordReservationCommission } = require("../paymentsIntegrations/ledger/reservationCommissionRow");
+      await recordReservationCommission({
+        reservation: updated,
+        source: nextStatus === STATUS.NO_SHOW ? "no_show" : via === "auto" ? "auto_checkin" : "checkin",
+        at: now,
+      });
+    } catch (err) {
+      console.error(`[reservation] commission row ${updated._id}:`, err.message);
+    }
   }
 
   let refund = null;
@@ -191,7 +206,8 @@ const changeReservationStatus = async ({
     refund = await refundCancel.afterOrganizerCancel({ reservation: updated, actorId, via });
   }
 
-  const action = resolveReservationTransitionAction(existing.status, nextStatus);
+  // The automatic check-in (48 h after the slot) sends the guest nothing.
+  const action = via === "auto" ? null : resolveReservationTransitionAction(existing.status, nextStatus);
   if (updated.userId && action) {
     fireAndForget(
       sendReservationNotification({

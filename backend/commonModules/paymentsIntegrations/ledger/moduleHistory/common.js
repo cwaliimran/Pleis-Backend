@@ -243,9 +243,12 @@ async function loadLedgerByOrder(module, orderIds) {
   const map = new Map();
   for (const r of rows) {
     const key = String(r.orderId);
-    if (!map.has(key)) map.set(key, { purchase: null, refunds: [] });
+    if (!map.has(key)) map.set(key, { purchase: null, refunds: [], others: [] });
     const slot = map.get(key);
-    if (/_refund$/.test(r.transactionType || "")) slot.refunds.push(r);
+    const type = r.transactionType || "";
+    if (/_refund$/.test(type)) slot.refunds.push(r);
+    // Reservation commission / penalty rows share the reservation's orderId: never the purchase.
+    else if (type && !/_purchase$|_payment$/.test(type)) slot.others.push(r);
     else if (!slot.purchase) slot.purchase = r;
   }
   return map;
@@ -265,7 +268,7 @@ function ledgerLookup(module, localField = "_id") {
         localField,
         foreignField: "orderId",
         pipeline: [
-          { $match: { module, transactionType: { $not: /_refund$/ } } },
+          { $match: { module, transactionType: { $not: /_refund$|_commission$|_penalty$/ } } },
           { $sort: { capturedAt: 1 } },
           { $limit: 1 },
           {

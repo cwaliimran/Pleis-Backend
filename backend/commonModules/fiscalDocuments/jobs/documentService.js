@@ -19,6 +19,7 @@ const {
   stripPdfPayload,
   storeInvoicePdfIfAvailable,
   maybeEmailTicketingInvoicePdfs,
+  maybeEmailSubscriptionInvoicePdf,
 } = require("../invoice/pdf");
 const {
   getPleisBillkoApiKey,
@@ -50,7 +51,6 @@ const {
 const {
   issuePaymentConfirmation,
   mapOrderItems,
-  mapTicketingItems,
   generateVoucherCode,
   resolveLocale,
   snapshotCardFromMonriPayload,
@@ -400,60 +400,11 @@ async function issueTicketingInvoices(orderId) {
     await maybeEmailTicketingInvoicePdfs(orderNumber, userId);
   }
 
-  const customerName =
-    [billing?.firstName, billing?.lastName].filter(Boolean).join(" ") ||
-    [profile.firstName, profile.lastName].filter(Boolean).join(" ") ||
-    "Guest";
-  const customerEmail = billing?.email || profile.email;
-  if (!customerEmail) throw new Error("confirmation_email_missing");
-
-  const locale = resolveLocale(order.user?.language);
-  const card = await loadCardSnapshotForOrder(
-    order._id,
-    order.paymentDetails?.transactionId,
-  );
-  const confirmation = await issuePaymentConfirmation({
-    module: "TICKETING",
-    orderId: order._id,
-    orderReference:
-      event?.publicId || event?.basicInfo?.title || String(order._id),
-    transactionId:
-      order.paymentDetails?.transactionId || String(order._id),
-    organizerCompanyId: order.companyOrganizer || userId,
-    organization: order.organization,
-    customerUserId: userId || null,
-    customerName,
-    customerEmail,
-    paidAt: order.updatedAt || new Date(),
-    paymentMethod: order.paymentDetails?.paymentMethod,
-    cardLast4: card.cardLast4,
-    cardBrand: card.cardBrand,
-    amount:
-      order.orderPricing?.total ??
-      ticketLines.reduce(
-        (sum, line) => sum + Number(line.unitRetailPrice || 0) * Number(line.quantity || 0),
-        0,
-      ) + feeTotal,
-    currency: "EUR",
-    items: mapTicketingItems({
-      ticketLines,
-      bookings,
-      event,
-      organization,
-      serviceFee: feeTotal,
-      locale,
-    }),
-    organizerLegalName: seller.companyName,
-    organizerVenueName:
-      event?.basicInfo?.venue?.title ||
-      seller.venueName ||
-      organization?.basicInfo?.name,
-    organizerAddress: seller.address || formatOrganizerAddress(organization?.location),
-    organizerOib: seller.oib,
-    locale,
-  });
-
-  return { invoices, confirmation };
+  // Tickets carry NO payment confirmation (Q&A-4 #4, client 11.12.2026): their
+  // documents are the two Billko invoices, service fee (Pleis key) and tickets
+  // (organizer key), fiscalized at the point of sale. A ticket payment
+  // confirmation would be a second, unfiscalized sale document.
+  return { invoices, confirmation: null };
 }
 
 function lineTaxLabel(snapshot, context) {
@@ -939,7 +890,11 @@ async function issueSubscriptionInvoice(transactionId) {
     orderNumber: tx.orderNumber,
     kind: "subscription",
   });
-  if (existing?.billkoId) return existing;
+  if (existing?.billkoId) {
+    // Issued earlier but its email never went out (Q&A-4 #10): send it now.
+    await maybeEmailSubscriptionInvoicePdf(existing).catch((err) => console.error("[billko] subscription email:", err.message));
+    return existing;
+  }
 
   if (!isBillkoFiscalizeEnabled()) {
     console.log(
@@ -970,7 +925,7 @@ async function issueSubscriptionInvoice(transactionId) {
     failUnrecoverable(error);
   }
 
-  return ensureInvoice({
+  const invoice = await ensureInvoice({
     kind: "subscription",
     seller: "pleis",
     apiKey: getPleisBillkoApiKey(),
@@ -983,6 +938,12 @@ async function issueSubscriptionInvoice(transactionId) {
     user: tx.userId,
     uniqueCodePrefix: "SUB-",
   });
+  // The organizer gets the invoice by email once it is fiscalized; a Billko
+  // callback that arrives later sends it then (applyBillkoCallback).
+  if (invoice) {
+    await maybeEmailSubscriptionInvoicePdf(invoice).catch((err) => console.error("[billko] subscription email:", err.message));
+  }
+  return invoice;
 }
 
 function productsForPartialStorno(invoice, refundAmount) {
@@ -1234,6 +1195,9 @@ async function applyBillkoCallback(payload) {
   await storeInvoicePdfIfAvailable(updated);
   if (updated.kind === "tickets" || updated.kind === "service_fee") {
     await maybeEmailTicketingInvoicePdfs(updated.orderNumber, updated.user);
+  }
+  if (updated.kind === "subscription") {
+    await maybeEmailSubscriptionInvoicePdf(updated);
   }
   return updated;
 }

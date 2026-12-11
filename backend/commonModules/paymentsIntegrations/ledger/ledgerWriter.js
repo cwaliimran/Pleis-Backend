@@ -64,7 +64,7 @@ function moduleFromOrderType(orderType) {
  * Initial payout_status on paid capture (Payout §2.1 / §2.2).
  * Ticketing → HELD until event ends.
  * Ordering → PENDING (selectable once service completed).
- * Reservation act → EXCLUDED (voucher spend pays via ordering).
+ * Reservation prepayment → HELD until the free cancellation window closes.
  * Subscription → EXCLUDED (Pleis B2B revenue, not organizer payout).
  */
 function initialPayoutFields(module) {
@@ -84,20 +84,16 @@ function initialPayoutFields(module) {
       excludedBy: null,
     };
   }
-  if (module === "RESERVATION" && ledgerV17RowsEnabled()) {
-    // v17: the prepayment pays out on its own once the free window closes.
+  if (module === "RESERVATION") {
+    // Payout v16 §2.2: the prepayment pays out on its own once the free
+    // cancellation window closes. Until then it is HELD, like a ticket before
+    // its event ends (Q&A-4 #3); writePaymentLedgerEntry sets PENDING when the
+    // window has already closed. The current statement selects only ticketing
+    // and ordering, so a PENDING prepayment waits for the phase-6 statement.
     return {
-      payoutStatus: "PENDING",
+      payoutStatus: "HELD",
       exclusionReason: null,
       excludedAt: null,
-      excludedBy: null,
-    };
-  }
-  if (module === "RESERVATION") {
-    return {
-      payoutStatus: "EXCLUDED",
-      exclusionReason: EXCLUSION_REASONS.RESERVATION_ACT_NOT_COMMISSIONED,
-      excludedAt: new Date(),
       excludedBy: null,
     };
   }
@@ -153,11 +149,6 @@ function buildLedgerEntryInput(event) {
   }
 
   const notesParts = [event.notes || ""].filter(Boolean);
-  if (module === "RESERVATION" && !ledgerV17RowsEnabled()) {
-    notesParts.push(
-      "Min-spend voucher path: reservation act is not a commissioned payout line; spend enters via ordering.",
-    );
-  }
 
   return {
     schemaVersion: 17,
@@ -240,6 +231,15 @@ async function writePaymentLedgerEntry(event) {
         doc.exclusionReason = EXCLUSION_REASONS.VOUCHER_FUNDED;
         doc.excludedAt = new Date();
         doc.excludedBy = null;
+      }
+      // A prepayment whose free cancellation window is already over (or has none)
+      // is not held: it is eligible at once.
+      if (
+        doc.module === "RESERVATION" &&
+        doc.payoutStatus === "HELD" &&
+        (!doc.payoutEligibleAt || new Date(doc.payoutEligibleAt) <= new Date())
+      ) {
+        doc.payoutStatus = "PENDING";
       }
     }
   } catch (err) {

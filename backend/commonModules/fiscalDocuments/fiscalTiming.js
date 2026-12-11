@@ -1,13 +1,13 @@
 /**
  * Customer document enqueue timing (Billko §1.3 + product rules).
  *
- * - Ticketing: payment confirmation + Billko fiscal invoices (fee + tickets) at
+ * - Ticketing: Billko fiscal invoices only (fee + tickets), NO payment confirmation, at
  *   payment, once per paid order (jobId ticketing_invoices-{orderId}); free /
  *   zero-amount skipped (Billko v3.5 §1.3, §1.4; Requirement Set P3). The first
  *   staff check-in queues the same job again as a fallback for orders paid
  *   before this rule; issuing is idempotent, so nothing is issued twice.
- *   Live Billko create only when BILLKO_FISCALIZE_ENABLED=true; payment confirmation
- *   still issues when the flag is off.
+ *   Live Billko create only when BILLKO_FISCALIZE_ENABLED=true; with the flag off
+ *   a ticket purchase has no document.
  * - Ordering: payment confirmation only, at payment (paid + amount > 0). No Billko.
  *   Reservation voucher spend counts as payment (not a discount / not a free order).
  * - Reservation: payment confirmation only, at payment (paid + amount > 0). No Billko.

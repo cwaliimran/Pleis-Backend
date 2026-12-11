@@ -249,8 +249,10 @@ const menuOrderFinalizerService = async ({ menuOrderId, result }) => {
         .catch((err) => console.error("Order emit failed:", err));
     }
 
-    if (result.status === "paid" && !loyaltyOnlyFulfillment) {
-      maybeEnqueueOrderingConfirmation(menuOrder);
+    // Ledger row of the paid order (idempotent on the order). A voucher-covered
+    // order is marked paid at placeOrder, so it reaches here on the loyalty-only
+    // path: it still gets its row, payment method voucher (Q&A-4 #5).
+    const recordOrderingLedger = () => {
       const voucherPaid = Number(menuOrder.priceBreakdown?.voucherDiscount || 0);
       const ledgerAmount =
         Number(menuOrder.totalPrice || 0) +
@@ -274,6 +276,11 @@ const menuOrderFinalizerService = async ({ menuOrderId, result }) => {
         }),
         "LEDGER_ORDERING_CAPTURE",
       );
+    };
+
+    if (result.status === "paid" && !loyaltyOnlyFulfillment) {
+      maybeEnqueueOrderingConfirmation(menuOrder);
+      recordOrderingLedger();
     } else if (
       result.status === "paid" &&
       loyaltyOnlyFulfillment &&
@@ -281,6 +288,7 @@ const menuOrderFinalizerService = async ({ menuOrderId, result }) => {
     ) {
       // Already marked paid at placeOrder (voucher settlement) — still issue PC.
       maybeEnqueueOrderingConfirmation(menuOrder);
+      recordOrderingLedger();
     }
     if (menuOrder.totalPrice && menuOrder.totalPrice > 0) {
       fireAndForget(
