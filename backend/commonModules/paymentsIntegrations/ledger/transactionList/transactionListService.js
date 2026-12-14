@@ -27,6 +27,16 @@ const {
 
 const ObjectId = mongoose.Types.ObjectId;
 
+// Rows with nothing captured that charge the organizer (Payout v16 §2.2, §2.5, §3.6).
+const COST_ROW_TYPES = new Set(["reservation_commission", "reservation_cancel_penalty", "balance_carry"]);
+const isReverseType = (t) => /_refund$/.test(String(t || ""));
+const intCents = (v) => Math.round(Number(v) || 0);
+/** What a reverse row charges on top of its split: P2 (organizer cause) or the cancel fee kept from the guest. */
+const refundFeesOf = (entry) => ({
+  p2: entry.refund?.causedBy === "organizer" ? intCents(entry.refund?.processingFeeCents) : 0,
+  retained: entry.refund?.causedBy === "guest" ? intCents(entry.refund?.guestRetainedCents) : 0,
+});
+
 const MODULE_CATEGORY = {
   TICKETING: "ticketing",
   ORDERING: "ordering",
@@ -402,18 +412,24 @@ async function loadContexts(entries) {
     await Promise.all([
       MenuOrders.find({ _id: { $in: idsOf("ORDERING") } })
         .select(
-          "orderNumber paymentMethod paymentMethodLabel paymentComposition priceBreakdown totalPrice tableNumber paymentStatus editHistory items manualPaymentStatus",
+          "orderNumber paymentMethod paymentMethodLabel paymentComposition priceBreakdown totalPrice tableNumber paymentStatus editHistory items combos manualPaymentStatus pickupType deliveryOption status paidAt",
         )
         .lean(),
       TicketingOrders.find({ _id: { $in: idsOf("TICKETING") } })
         .select("orderPricing event paymentDetails ticketsPurchased")
         .lean(),
       UserReservations.find({ _id: { $in: idsOf("RESERVATION") } })
-        .select("reservationType amount paymentDetails voucher timingSlots status")
+        .select(
+          "reservationType amount paymentDetails voucher timingSlots status bookingId partySize numberOfTables occasion firstName lastName email phoneNumber notes checkInRecord noShowRecord priceBreakDown createdAt",
+        )
         .lean(),
       mongoose.model("User").find({ _id: { $in: userIds } }).select("firstName lastName username email").lean(),
       mongoose.model("Organizations").find({ _id: { $in: orgIds } }).select("basicInfo.name").lean(),
-      mongoose.model("User").find({ _id: { $in: companyIds } }).select("companyDetails.name firstName lastName").lean(),
+      mongoose
+        .model("User")
+        .find({ _id: { $in: companyIds } })
+        .select("companyDetails.name companyDetails.oib companyDetails.email firstName lastName email")
+        .lean(),
       PaymentConfirmation.find({ orderId: { $in: orderIds } })
         .select("confirmationNumber orderId status cancelsConfirmationId createdAt")
         .lean(),
@@ -428,14 +444,34 @@ async function loadContexts(entries) {
 
   const eventIds = tickets.map((t) => t.event).filter(Boolean);
   const typeIds = reservations.map((r) => r.reservationType).filter(Boolean);
-  const [events, types] = await Promise.all([
+  const occasionIds = reservations.map((r) => r.occasion).filter(Boolean);
+  const ticketOrderIds = tickets.map((t) => t._id);
+  const { TicketingBookings } = require("@TicketingBookingsModel");
+  const [events, types, bookings, occasions] = await Promise.all([
     eventIds.length
       ? mongoose.model("Event").find({ _id: { $in: eventIds } }).select("basicInfo.title schedule").lean()
       : [],
     typeIds.length && mongoose.models.ReservationType
       ? mongoose.models.ReservationType.find({ _id: { $in: typeIds } }).lean()
       : [],
+    // Q&A-5 #18: the tickets of a ticketing transaction (ticket_log).
+    ticketOrderIds.length
+      ? TicketingBookings.find({ order: { $in: ticketOrderIds } })
+          .select(
+            "order user ticketBookingId status isFastTrack pricingPhase ticket.snapshot.title ticket.snapshot.price ticket.snapshot.taxPercentage ticket.snapshot.taxRateLabel ticket.snapshot.resaleProtection checkInHistory transferHistory refund createdAt",
+          )
+          .sort({ createdAt: 1 })
+          .lean()
+      : [],
+    occasionIds.length && mongoose.models.Occasion
+      ? mongoose.models.Occasion.find({ _id: { $in: occasionIds } }).select("name").lean()
+      : [],
   ]);
+  // Ticket holders who are not the buyer.
+  const holderIds = [...new Set(bookings.map((b) => String(b.user || "")).filter((id) => id && !userIds.includes(id)))];
+  if (holderIds.length) {
+    users.push(...(await mongoose.model("User").find({ _id: { $in: holderIds } }).select("firstName lastName username email").lean()));
+  }
 
   const byId = (rows) => new Map(rows.map((r) => [String(r._id), r]));
   const groupBy = (rows, key) => {
@@ -457,6 +493,8 @@ async function loadContexts(entries) {
     companies: byId(companies),
     events: byId(events),
     types: byId(types),
+    occasions: byId(occasions),
+    bookings: groupBy(bookings, "order"),
     confirmations: groupBy(confirmations, "orderId"),
     invoices: groupBy(invoices, "orderId"),
     attempts: groupBy(attempts, "orderNumber"),
@@ -488,6 +526,186 @@ async function splitOf(entry, ratesCache) {
     s = feeModel.subscriptionPayment({ amountCents: amount, rates });
   }
   return { ...s, tipCents: s.tipCents, module: entry.module, receivedCents: amount, computed: true };
+}
+
+
+/* ---------------------------------------------------------------- content */
+// What the transaction bought (prototype v12.8 contentSection; Q&A-5 #18–#20).
+
+const eur2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+const COMMISSION_SOURCE = {
+  checkin: "Check-in",
+  auto_checkin: "Automatic check-in 48 hours after the slot ended",
+  no_show: "No-show",
+};
+
+function orderContentOf(entry, ctx) {
+  const order = ctx.menu.get(String(entry.orderId));
+  if (!order) return undefined;
+  const items = (order.items || []).map((it) => {
+    const snap = it.menuItemSnapShot || {};
+    const quantity = Number(it.quantity) || 0;
+    const unitPrice = Number(it.unitFinalPrice ?? it.unitPrice ?? snap.basePrice ?? 0);
+    return {
+      name: snap.title || "Item",
+      quantity,
+      unitPrice: eur2(unitPrice),
+      lineTotal: eur2(it.finalPrice ?? unitPrice * quantity),
+      vat: snap.taxPercent != null ? `${snap.taxPercent} %` : undefined,
+      delivered: Boolean(it.isdelivered),
+    };
+  });
+  const combos = (order.combos || []).map((c) => ({
+    name: c.comboSnapShot?.name || c.name || "Combo",
+    quantity: Number(c.quantity) || 1,
+    lineTotal: eur2(c.finalPrice || 0),
+    items: (c.items || []).map((x) => x.menuItemSnapShot?.title || x.name).filter(Boolean),
+  }));
+  const pb = order.priceBreakdown || {};
+  const subtotal = items.reduce((a, i) => a + i.lineTotal, 0) + combos.reduce((a, c) => a + c.lineTotal, 0);
+  return {
+    orderNumber: order.orderNumber || undefined,
+    status: order.status || undefined,
+    delivery: order.pickupType || undefined,
+    table: order.tableNumber || undefined,
+    items,
+    combos,
+    subtotal: eur2(subtotal),
+    tip: eur2(pb.tip || 0) || undefined,
+    voucher: eur2(pb.voucherDiscount || 0) || undefined,
+    total: eur2(order.totalPrice || 0),
+    paidAt: zagrebShort(order.paidAt) || undefined,
+  };
+}
+
+function ticketsOf(entry, ctx) {
+  const id = String(entry.orderId);
+  const order = ctx.tickets.get(id);
+  const list = ctx.bookings.get(id) || [];
+  // orderPricing.taxAmount is the service fee of the whole order.
+  const serviceFeeEach = list.length ? Number(order?.orderPricing?.taxAmount || 0) / list.length : 0;
+  return list.map((b) => {
+    const snap = b.ticket?.snapshot || {};
+    const holder = ctx.users.get(String(b.user));
+    const transfers = (b.transferHistory || []).length;
+    const scans = (b.checkInHistory || []).length;
+    return {
+      // The booking code is not unique (copied bookings keep it); id always is.
+      id: String(b._id),
+      code: b.ticketBookingId || String(b._id),
+      name: snap.title || "Ticket",
+      status: b.refund?.refundedAt ? "refunded" : b.status || "valid",
+      price: eur2(snap.price || 0),
+      serviceFee: eur2(serviceFeeEach),
+      vat: snap.taxPercentage != null ? `${snap.taxPercentage} %${snap.taxRateLabel ? ` · ${snap.taxRateLabel}` : ""}` : "",
+      holder: holder ? fullName(holder) || holder.email || "" : "",
+      ownership: transfers ? `Transferred ${transfers}×` : "Original buyer",
+      scans: scans ? `${scans}` : "Not scanned",
+      resaleProtection: snap.resaleProtection || "none",
+    };
+  });
+}
+
+function reservationContentOf(entry, ctx) {
+  const r = ctx.reservations.get(String(entry.orderId));
+  if (!r) return undefined;
+  const type = ctx.types.get(String(r.reservationType));
+  const occasion = ctx.occasions.get(String(r.occasion));
+  const start = r.timingSlots?.dateTimeSlots?.[0]?.timeSlots?.[0]?.startTime;
+  const v = r.voucher || {};
+  const initial = Number(v.discountAmount || 0);
+  const used = Number(v.usedAmount || 0);
+  const phone = r.phoneNumber?.number ? `${r.phoneNumber.code || ""} ${r.phoneNumber.number}`.trim() : "";
+  return {
+    bookingId: r.bookingId || undefined,
+    type: type?.name || type?.title || undefined,
+    venue: ctx.orgs.get(String(entry.organization))?.basicInfo?.name || undefined,
+    arrival: zagrebShort(start) || undefined,
+    guests: r.partySize ?? undefined,
+    tables: r.numberOfTables ?? undefined,
+    occasion: occasion?.name || undefined,
+    notes: r.notes || undefined,
+    contact: [`${r.firstName || ""} ${r.lastName || ""}`.trim(), r.email, phone].filter(Boolean).join(" · ") || undefined,
+    status: r.status || undefined,
+    prepaid: eur2(r.priceBreakDown?.reservationFinalAmount ?? r.amount ?? 0),
+    freeCancellationUntil: zagrebShort(entry.freeCancelUntil) || undefined,
+    checkedIn: zagrebShort(r.checkInRecord?.at) || undefined,
+    noShow: zagrebShort(r.noShowRecord?.at) || undefined,
+    voucher: v.code
+      ? {
+          code: v.code,
+          status: v.status || undefined,
+          // A cancelled / refunded voucher has nothing left to spend.
+          balance: ["cancelled", "refunded", "expired"].includes(String(v.status)) ? 0 : eur2(initial - used),
+          initial: eur2(initial),
+          used: eur2(used),
+        }
+      : undefined,
+  };
+}
+
+/** Commission / penalty / carry row: nothing captured, the organizer is charged. */
+function costRowOf(entry, split) {
+  const type = entry.transactionType;
+  const amount = centsToEuro(split.commissionCents ?? -(split.organizerNetCents || 0));
+  if (type === "reservation_commission") {
+    const kind = String(entry.notes || "").split("·").pop().trim();
+    return {
+      title: "Reservation commission · its own row",
+      lines: [
+        ["Arises at", COMMISSION_SOURCE[kind] || "Check-in, automatic check-in or no-show"],
+        ["Amount", `€${amount.toFixed(2)} · min( max( rate × prepaid, floor ), cap )`],
+        ["Payout", `Nothing captured · organizer net ${fmtSigned(split.organizerNetCents)} · deducted from the organizer’s position`],
+        ["Document", "None for this row · billed on the monthly commission eRačun"],
+      ],
+    };
+  }
+  if (type === "reservation_cancel_penalty") {
+    return {
+      title: "Penalty · Naknada za otkaz potvrđene rezervacije",
+      lines: [
+        ["Why", "The organizer cancelled a confirmed reservation"],
+        ["Amount", `€${amount.toFixed(2)} · three times the commission the reservation would carry`],
+        ["Payout", `Eligible at once · organizer net ${fmtSigned(split.organizerNetCents)}`],
+        ["Document", "None for this row · line FEE-RES-CANCEL on the monthly commission eRačun"],
+      ],
+    };
+  }
+  return {
+    title: "Carry row · balance_carry",
+    lines: [
+      ["Amount", `${fmtSigned(split.organizerNetCents)} · the negative position carried from a statement`],
+      ["Document", "Never fiscalized: it moves a balance, not a fee"],
+    ],
+  };
+}
+
+const fmtSigned = (cents) => `${Number(cents) < 0 ? "−" : ""}${fmtEur(cents)}`;
+
+/** Refund · reverse row, never an edit of the original (prototype v12.8 refundDetailSection). */
+function reverseOf(entry, split, isSuperAdmin) {
+  const { p2, retained } = refundFeesOf(entry);
+  const r = entry.refund || {};
+  const { REASONS } = require("../../refunds/reasonCodes");
+  return {
+    reversesEntryId: entry.linkedEntryId ? String(entry.linkedEntryId) : null,
+    refundNumber: r.number || null,
+    reason: r.reasonCode ? REASONS[r.reasonCode]?.en || r.reasonCode.replaceAll("_", " ") : null,
+    note: r.note || undefined,
+    cause: r.causedBy || null,
+    channel: r.channel || null,
+    partRefunded: centsToEuro(r.baseCents),
+    refundedToGuest: centsToEuro(-(split.capturedCents ?? split.grossCents ?? 0)),
+    voucherReleased: r.voucherReleasedCents ? centsToEuro(r.voucherReleasedCents) : undefined,
+    cancelFee: retained ? centsToEuro(retained) : undefined,
+    refundProcessingFee: p2 ? centsToEuro(p2) : undefined,
+    commissionReturned: centsToEuro(-(split.commissionCents || 0)),
+    // The Monri fee on the refund is a Pleis cost: superadmin only (Filters v5 §2.5).
+    gatewayCost: isSuperAdmin ? centsToEuro(split.gatewayCostCents || 0) : undefined,
+    organizerNet: centsToEuro(split.organizerNetCents),
+    status: entry.status || null,
+  };
 }
 
 /* -------------------------------------------------------------------- row */
@@ -612,11 +830,21 @@ function settlementNoteOf(entry, now = new Date()) {
     case "PENDING":
     default:
       if (entry.statementId) return `In statement ${entry.statementId}`;
+      // Prototype v12.8: a refund before payout nets with its original in the same statement.
+      if (isReverseType(entry.transactionType)) {
+        return entry.refund?.number
+          ? `${entry.refund.number} · nets with the original in the same statement`
+          : "Nets with the original in the same statement";
+      }
       if (track === "offapp") return "Off-app — commission deducted in the next statement";
       if (!eligible) {
         return entry.module === "ORDERING" ? "Waiting for delivery" : "Waiting for service completion";
       }
-      return eligible <= now ? `Service completed ${zagrebShort(eligible)} — eligible` : `Eligible from ${zagrebShort(eligible)}`;
+      if (eligible > now) return `Eligible from ${zagrebShort(eligible)}`;
+      // Prototype v12.8: "Event ended 20/07 — eligible" (Q&A-5 #12).
+      return entry.module === "TICKETING"
+        ? `Event ended ${zagrebShort(eligible)} — eligible`
+        : `Service completed ${zagrebShort(eligible)} — eligible`;
   }
 }
 
@@ -638,10 +866,25 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
   const company = ctx.companies.get(String(entry.companyOrganizer));
   const companyName = company?.companyDetails?.name || fullName(company) || null;
   const payment = paymentOf(entry, ctx);
-  const documents = documentsOf(entry, ctx, isSuperAdmin);
+  const transactionType = entry.transactionType || PURCHASE_TYPE[entry.module] || null;
+  const isCost = COST_ROW_TYPES.has(transactionType);
+  const isReverse = isReverseType(transactionType);
+  // A commission / penalty row shares the reservation's orderId but has no
+  // document of its own (Q&A-5 #14): the reservation's confirmation is not its.
+  const documents = isCost ? [] : documentsOf(entry, ctx, isSuperAdmin);
+  // The stored status can lag behind a document issued later (Q&A-5 #14).
+  const documentStatus =
+    isCost
+      ? entry.documentStatus || "NONE"
+      : documents.length && (!entry.documentStatus || ["NONE", "PENDING"].includes(entry.documentStatus))
+        ? "GENERATED"
+        : entry.documentStatus || "PENDING";
   const track = entry.paymentChannel === "offapp" ? "offapp" : "payout";
   const editCount = ctx.menu.get(id)?.editHistory?.length || 0;
-  const transactionType = entry.transactionType || PURCHASE_TYPE[entry.module] || null;
+  // Subscriptions are bought by the Company, not by a person (Q&A-5 #17).
+  const isSubscription = entry.module === "SUBSCRIPTION";
+  const buyerName = isSubscription ? companyName || fullName(user) || "" : fullName(user);
+  const buyerEmail = isSubscription ? company?.companyDetails?.email || company?.email || user?.email || "" : user?.email || "";
 
   const gross = split.grossCents != null ? split.grossCents : split.receivedCents;
   const commissioned = entry.module !== "SUBSCRIPTION";
@@ -665,7 +908,7 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
         venue: org?.basicInfo?.name || "",
         startsAt: zagrebShort(ev.schedule?.startDateTime) || "",
         endsAt: zagrebShort(ev.schedule?.endDateTime) || "",
-        tickets: [],
+        tickets: ticketsOf(entry, ctx),
       };
     }
   }
@@ -677,12 +920,17 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
     transactionType,
     transactionId: entry.providerTransactionId || entry.confirmationNumber || String(entry._id),
     reference: referenceOf(entry, ctx),
-    user: user ? { name: fullName(user), email: user.email || "" } : null,
-    organization: org?.basicInfo?.name || null,
+    user: user || (isSubscription && company) ? { name: buyerName, email: buyerEmail } : null,
+    // A subscription covers the whole Company, not one organization.
+    organization: org?.basicInfo?.name || (isSubscription ? "—" : null),
     company: isSuperAdmin ? companyName : undefined,
     category: MODULE_CATEGORY[entry.module] || "ordering",
     subtype: transactionType,
-    description: descriptionOf(entry, ctx),
+    description: isCost
+      ? [transactionType === "reservation_commission" ? "Reservation commission" : transactionType === "reservation_cancel_penalty" ? "Reservation cancel penalty" : "Balance carry", descriptionOf(entry, ctx)]
+          .filter(Boolean)
+          .join(" · ")
+      : descriptionOf(entry, ctx),
     status,
     amount: centsToEuro(gross),
     amountNote: amountNoteOf(split),
@@ -707,7 +955,7 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
     settlementStatus: entry.payoutStatus || null,
     settlementNote: settlementNoteOf(entry),
     fiscalizationStatus: entry.fiscalizationStatus || null,
-    documentStatus: entry.documentStatus || (documents.length ? "GENERATED" : "PENDING"),
+    documentStatus,
     documents: documents.map((d) => d.code),
     capturedAt: entry.capturedAt ? new Date(entry.capturedAt).toISOString() : null,
     createdAt: entry.createdAt ? new Date(entry.createdAt).toISOString() : null,
@@ -723,7 +971,9 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
     splitProvisional: Boolean(split.computed),
     event,
     billing: {
-      type: entry.module === "SUBSCRIPTION" ? "Company" : "Person",
+      type: isSubscription ? "Company" : "Person",
+      name: buyerName || undefined,
+      oib: isSubscription ? company?.companyDetails?.oib || undefined : undefined,
       address: "",
       language: "",
       source: entry.module === "SUBSCRIPTION" ? "Subscription" : "Direct purchase",
@@ -750,8 +1000,22 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
           : {}),
       },
       paymentComposition: payment.composition,
+      // What was bought, per module; the reverse row repeats it as "Refund · …".
+      content: isCost
+        ? { kind: "cost", ...costRowOf(entry, split) }
+        : entry.module === "ORDERING"
+          ? { kind: "order", ...(orderContentOf(entry, ctx) || {}) }
+          : entry.module === "RESERVATION"
+            ? { kind: "reservation", ...(reservationContentOf(entry, ctx) || {}) }
+            : undefined,
+      reverse: isReverse ? reverseOf(entry, split, isSuperAdmin) : undefined,
       parties: {
-        buyer: { name: fullName(user) || "Guest", subtitle: user?.email || "No account on file" },
+        buyer: {
+          name: buyerName || "Guest",
+          subtitle: [buyerEmail, isSubscription && company?.companyDetails?.oib ? `OIB ${company.companyDetails.oib}` : null]
+            .filter(Boolean)
+            .join(" · ") || "No account on file",
+        },
         organizer: org || companyName
           ? { name: companyName || org?.basicInfo?.name || "", subtitle: org?.basicInfo?.name || "" }
           : undefined,
@@ -767,7 +1031,7 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
       },
       fiscalization: {
         status: entry.fiscalizationStatus || null,
-        documentStatus: entry.documentStatus || (documents.length ? "GENERATED" : "PENDING"),
+        documentStatus,
         documents,
       },
       refund: {
@@ -790,9 +1054,11 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
 
   // Superadmin-only figures (Filters v5 §2.5; #8). Never attached for an organizer.
   if (isSuperAdmin) {
-    // On an organizer-caused reverse row Pleis also earns P2 (refund_processing_fee_cents).
-    const refundP2 = entry.refund?.causedBy === "organizer" ? Math.round(Number(entry.refund?.processingFeeCents) || 0) : 0;
-    const pleisGross = feeModel.pleisGrossCents(split) + refundP2;
+    // Pleis gross = commission + processing fee + service fee + P2 of an organizer-caused
+    // refund + the cancel fee kept from the guest (+ a penalty, stored as its commission).
+    // Prototype v12.8 pleisGross; Q&A-5 #16.
+    const { p2, retained } = refundFeesOf(entry);
+    const pleisGross = feeModel.pleisGrossCents(split) + p2 + retained;
     row.pleisNet = centsToEuro(split.pleisNetCents);
     row.pleisGross = centsToEuro(pleisGross);
     row.serviceFee = centsToEuro(split.serviceFeeCents || 0);
@@ -836,12 +1102,50 @@ async function summarize(match, isSuperAdmin) {
         _id: null,
         count: { $sum: 1 },
         gross: { $sum: { $ifNull: ["$grossCents", "$amountCents"] } },
+        // Total Amount (Q&A-5 #15, prototype v12.8): the positive amount of each
+        // row plus its tip; refunds do not reduce it, failed rows do not count.
+        totalAmount: {
+          $sum: {
+            $cond: [
+              { $eq: ["$status", "failed"] },
+              0,
+              {
+                $add: [
+                  { $max: [0, { $ifNull: ["$grossCents", "$amountCents"] }] },
+                  { $max: [0, { $ifNull: ["$tipAmountCents", 0] }] },
+                ],
+              },
+            ],
+          },
+        },
         captured: { $sum: { $ifNull: ["$capturedCents", 0] } },
         commission: { $sum: { $ifNull: ["$commissionCents", 0] } },
         processing: { $sum: { $ifNull: ["$processingFeeCents", 0] } },
         // P2 of organizer-caused reverse rows: what the organizer pays for the refund.
         refundProcessing: {
           $sum: { $cond: [{ $eq: ["$refund.causedBy", "organizer"] }, { $ifNull: ["$refund.processingFeeCents", 0] }, 0] },
+        },
+        // Pleis gross tile (prototype v12.8): the payout track only, failed rows out.
+        pleisGrossPayout: {
+          $sum: {
+            $cond: [
+              { $or: [{ $eq: ["$paymentChannel", "offapp"] }, { $eq: ["$status", "failed"] }] },
+              0,
+              {
+                $add: [
+                  { $ifNull: ["$commissionCents", 0] },
+                  { $ifNull: ["$processingFeeCents", 0] },
+                  { $ifNull: ["$serviceFeeCents", 0] },
+                  { $cond: [{ $eq: ["$refund.causedBy", "organizer"] }, { $ifNull: ["$refund.processingFeeCents", 0] }, 0] },
+                  { $cond: [{ $eq: ["$refund.causedBy", "guest"] }, { $ifNull: ["$refund.guestRetainedCents", 0] }, 0] },
+                ],
+              },
+            ],
+          },
+        },
+        // Cancel fee kept from the guest on a guest-caused reverse row: Pleis revenue.
+        guestRetained: {
+          $sum: { $cond: [{ $eq: ["$refund.causedBy", "guest"] }, { $ifNull: ["$refund.guestRetainedCents", 0] }, 0] },
         },
         serviceFee: { $sum: { $ifNull: ["$serviceFeeCents", 0] } },
         gateway: { $sum: { $ifNull: ["$gatewayCostCents", 0] } },
@@ -851,10 +1155,11 @@ async function summarize(match, isSuperAdmin) {
       },
     },
   ]);
-  const t = agg || { count: 0, gross: 0, captured: 0, commission: 0, processing: 0, refundProcessing: 0, serviceFee: 0, gateway: 0, organizerNet: 0, pleisNet: 0, provisional: 0 };
+  const t = agg || { count: 0, gross: 0, totalAmount: 0, captured: 0, commission: 0, processing: 0, refundProcessing: 0, guestRetained: 0, pleisGrossPayout: 0, serviceFee: 0, gateway: 0, organizerNet: 0, pleisNet: 0, provisional: 0 };
   const out = {
     count: t.count,
     gross: centsToEuro(t.gross),
+    totalAmount: centsToEuro(t.totalAmount),
     captured: centsToEuro(t.captured),
     commission: centsToEuro(t.commission),
     processingFee: centsToEuro(t.processing + t.refundProcessing),
@@ -862,7 +1167,7 @@ async function summarize(match, isSuperAdmin) {
     provisionalRows: t.provisional,
   };
   if (isSuperAdmin) {
-    out.pleisGross = centsToEuro(t.commission + t.processing + t.refundProcessing + t.serviceFee);
+    out.pleisGross = centsToEuro(t.pleisGrossPayout);
     out.pleisNet = centsToEuro(t.pleisNet);
     out.serviceFee = centsToEuro(t.serviceFee);
     out.gatewayCost = centsToEuro(t.gateway);
@@ -959,7 +1264,8 @@ async function getTransaction(scope, id) {
   })
     .limit(50)
     .lean();
-  row.detail.linkedRows = (await buildRows(linked, scope.isSuperAdmin)).map((r) => ({
+  const linkedFull = await buildRows(linked, scope.isSuperAdmin);
+  row.detail.linkedRows = linkedFull.map((r) => ({
     id: r.id,
     transactionType: r.transactionType,
     amount: r.amount,
@@ -967,6 +1273,26 @@ async function getTransaction(scope, id) {
     status: r.status,
     capturedAt: r.capturedAt,
   }));
+  // Q&A-5 #13: an original lists its reverse rows; a reverse row names what it reverses.
+  row.detail.refunds = linkedFull
+    .filter((r) => r.detail.reverse)
+    .map((r) => ({
+      id: r.id,
+      refundNumber: r.detail.reverse.refundNumber,
+      reason: r.detail.reverse.reason,
+      cause: r.detail.reverse.cause,
+      amount: r.amount,
+      status: r.status,
+      capturedAt: r.capturedAt,
+    }));
+  if (row.detail.reverse) {
+    const original = linkedFull.find((r) => r.id === row.detail.reverse.reversesEntryId);
+    if (original) {
+      row.detail.reverse.reversesType = original.transactionType;
+      row.detail.reverse.reversesAmount = original.capturedAmount ?? original.amount;
+      row.detail.reverse.reversesStatus = original.status;
+    }
+  }
   return row;
 }
 
@@ -1097,7 +1423,8 @@ async function exportTransactionsCsv(scope, query = {}) {
     columns.map(([h]) => csvCell(h)).join(","),
   ];
   for (const r of rows) lines.push(columns.map(([, f]) => csvCell(f(r))).join(","));
-  return `﻿${lines.join("\n")}`;
+  // UTF-8 with a byte-order mark (Excel reads č, ć, š, ž, đ and € correctly) and CRLF rows.
+  return `\uFEFF${lines.join("\r\n")}\r\n`;
 }
 
 module.exports = {

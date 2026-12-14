@@ -85,10 +85,33 @@ async function releaseHeldReservationPrepayments({ now = new Date() } = {}) {
   return { released: res.modifiedCount || 0 };
 }
 
+/**
+ * Q&A-5 #12: a ticket purchase is HELD until its event ends, then eligible
+ * (PENDING). Before this the statement run was the only thing that moved it,
+ * so it read HELD long after the event. A row with a refund in flight or an
+ * unknown refund answer stays HELD until that is resolved.
+ */
+async function releaseHeldTicketPurchases({ now = new Date() } = {}) {
+  const res = await PaymentLedgerEntry.updateMany(
+    {
+      module: "TICKETING",
+      transactionType: { $not: /_refund$/ },
+      payoutStatus: "HELD",
+      statementId: null,
+      payoutEligibleAt: { $ne: null, $lte: now },
+      refundInFlightId: null,
+      refundUnknown: { $ne: true },
+    },
+    { $set: { payoutStatus: "PENDING" } },
+  );
+  return { ticketsReleased: res.modifiedCount || 0 };
+}
+
 async function runReservationSettlementJobs({ now = new Date() } = {}) {
   const checkIn = await autoCheckInReservations({ now });
   const held = await releaseHeldReservationPrepayments({ now });
-  return { ...checkIn, ...held };
+  const tickets = await releaseHeldTicketPurchases({ now });
+  return { ...checkIn, ...held, ...tickets };
 }
 
 module.exports = {
@@ -96,5 +119,6 @@ module.exports = {
   reservationEndTime,
   autoCheckInReservations,
   releaseHeldReservationPrepayments,
+  releaseHeldTicketPurchases,
   runReservationSettlementJobs,
 };

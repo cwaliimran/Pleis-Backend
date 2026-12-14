@@ -488,10 +488,12 @@ const csvCell = (v) => {
   return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 /** columns: [header, (row) => value][] */
+// UTF-8 with a byte-order mark and CRLF rows: without the mark Excel reads the file as ANSI and
+// garbles č, ć, š, ž, đ and € (Q&A-3, CSV encoding).
 const toCsv = (rows, columns) =>
-  [columns.map(([h]) => csvCell(h)).join(","), ...rows.map((r) => columns.map(([, fn]) => csvCell(fn(r))).join(","))].join(
-    "\n",
-  );
+  `\uFEFF${[columns.map(([h]) => csvCell(h)).join(","), ...rows.map((r) => columns.map(([, fn]) => csvCell(fn(r))).join(","))].join(
+    "\r\n",
+  )}\r\n`;
 
 /** Mongo clause for the date basis: { field: { $gte, $lte } } or null. */
 function dateClause(field, query) {

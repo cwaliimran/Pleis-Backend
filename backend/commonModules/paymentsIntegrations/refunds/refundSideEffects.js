@@ -302,8 +302,33 @@ async function reverseLoyalty(attempt, original) {
     result[wallet] = trx?.success && trx.data?.length
       ? { reversed: target }
       : { reversed: 0, short: target, message: trx?.message || "not_reversed" };
+    if (result[wallet].reversed > 0) {
+      // The points were never earned (Q&A-5 app #5): lifetime points, which set the
+      // member's level and show as points earned, come down too. Never below zero.
+      await lowerLifetimePoints({
+        wallet,
+        userId: original.user,
+        companyOrganizer: row.companyOrganizer || original.companyOrganizer,
+        points: target,
+      }).catch((err) => console.error("[refund-loyalty] lifetime", err.message));
+    }
   }
   return result;
+}
+
+async function lowerLifetimePoints({ wallet, userId, companyOrganizer, points }) {
+  const lowered = (field) => ({ $max: [0, { $subtract: [{ $ifNull: [field, 0] }, points] }] });
+  if (wallet === "companyLoyalty") {
+    await mongoose.model("ClubMembers").updateOne(
+      { user: userId, companyOrganizer },
+      [{ $set: { lifetimePoints: lowered("$lifetimePoints") } }],
+    );
+  } else {
+    await mongoose.model("UserGlobalWallet").updateOne(
+      { user: userId },
+      [{ $set: { "global.lifetimePoints": lowered("$global.lifetimePoints") } }],
+    );
+  }
 }
 
 /* ------------------------------------------------------- confirmation */

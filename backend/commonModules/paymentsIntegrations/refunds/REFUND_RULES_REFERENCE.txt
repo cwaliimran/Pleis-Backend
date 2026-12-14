@@ -222,3 +222,29 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
 
 7.4 Tickets get the two Billko invoices only, no payment confirmation.
     Code: fiscalDocuments/jobs/documentService.js issueTicketingInvoices.
+
+8. Q&A-5 rules (12.12.2026)
+
+8.1 Off-app payments (paid at the venue) are PENDING on the off-app track, never EXCLUDED:
+    nothing is paid out, the commission on them is still charged. The off-app channel keeps
+    them out of the in-app payout run.
+    Code: ledgerWriter.js buildLedgerEntryInput; offAppFiscalizeService.js generateOffAppBatch;
+    scripts/migrateQa5Settlement.js.
+
+8.2 A ticket purchase is HELD until its event ends, then PENDING (eligible), moved by the
+    settlement cron (every 15 min), not only by the statement run.
+    Code: reservationAutoCheckIn.js releaseHeldTicketPurchases.
+
+8.3 Loyalty on refund: the reversed points also come off lifetime points (club and global),
+    never below zero, so the member's level and "points earned" drop with the refund.
+    Code: refundSideEffects.js reverseLoyalty / lowerLifetimePoints.
+
+8.4 Transaction history: Total amount = Σ max(0, gross) + tips over non-failed rows (refunds do
+    not reduce it). Pleis gross = commission + processing fee + service fee + P2 (organizer
+    cause) + cancel fee kept from the guest; the tile sums the payout track only. A reverse row
+    shows what it reverses, refund ID, reason, cause, part refunded, P2 / cancel fee, commission
+    returned; an original lists its refunds. A commission / penalty row carries no document.
+    Code: transactionList/transactionListService.js summarize, buildRow, getTransaction.
+
+8.5 Guest cancel in the free window refunds only with GUEST_RESERVATION_CANCEL_REFUND_ENABLED=true
+    (and REFUNDS_V19_ENABLED=true). Off, the cancellation is saved with "refundRequested" only.

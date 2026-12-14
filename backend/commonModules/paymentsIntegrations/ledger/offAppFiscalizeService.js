@@ -200,11 +200,9 @@ async function generateOffAppBatch({ endDay, periodStartDay, actorId, notes }) {
       $set: {
         offAppBatchId: ref,
         offAppFiscalizationStatus: "NOT_FISCALIZED",
+        // The off-app channel keeps the row out of the in-app payout run. It is
+        // not EXCLUDED (Q&A-5 #11): the commission on it is still charged.
         paymentChannel: "offapp",
-        // Keep out of in-app payout selection
-        payoutStatus: "EXCLUDED",
-        exclusionReason: "OFF_APP_PAYMENT",
-        excludedAt: new Date(),
       },
     },
   );

@@ -19,6 +19,16 @@
 const path = require("path");
 const NODE_ENV = process.env.NODE_ENV || "dev";
 require("dotenv").config({ path: path.join(__dirname, "..", "..", `.env.${NODE_ENV}`), override: true });
+
+// The ledger writer loads the order (@OrdersModel …) to compute the v17 split.
+// Without these aliases the split is computed blind and a voucher-paid order
+// comes out as card money on the payout track.
+const moduleAlias = require("module-alias");
+const aliases = require("../../aliasConfig/pathAliases.config");
+for (const [alias, target] of Object.entries(aliases)) {
+  moduleAlias.addAlias(alias, path.join(__dirname, "..", "..", target));
+}
+
 const mongoose = require("mongoose");
 const PaymentLedgerEntry = require("../commonModules/paymentsIntegrations/ledger/PaymentLedgerEntry.model");
 const {

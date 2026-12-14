@@ -16,6 +16,10 @@ const {
 const Tags = require("@TagsModel");
 const { genreTagObjectIds } = require("./mapsTagFilter");
 const { getCurrentDateInTimezone } = require("../../helperUtils/responseUtil");
+const {
+  transformOperatingHoursToLocal,
+  isOrganizationOpenNow,
+} = require("../../shared/commonSchemas/operatingHours");
 
 /** Quantize bounds so tiny pans share one cache key (~110m at 3 decimals). */
 function quantizeBounds(bounds) {
@@ -78,7 +82,21 @@ function formatPlaceMarker(doc, favSet) {
         logo: pin ? getFullImageUrl(pin) : null,
       },
     },
+    // Stored hours (UTC minutes). getLeanPlacesForMap turns them into the
+    // caller's local time and adds isOpenNow, so the app can ring open places
+    // in green (Q&A-3: open organizations highlighted on the map).
+    operatingHours: doc.operatingHours || null,
     isFavorite: favSet ? favSet.has(String(doc._id)) : false,
+  };
+}
+
+/** Per request, outside the shared cache: hours in the caller's time zone and whether the place is open now. */
+function withOpenStatus(marker, timezone) {
+  const stored = marker.operatingHours;
+  return {
+    ...marker,
+    operatingHours: stored ? transformOperatingHoursToLocal(stored, timezone) : null,
+    isOpenNow: stored ? isOrganizationOpenNow(stored, timezone) : false,
   };
 }
 
@@ -199,6 +217,7 @@ async function fetchLeanPlaces({
         "basicInfo.name": 1,
         "basicInfo.media.logo": 1,
         "basicInfo.media.logoMarker": 1,
+        operatingHours: 1,
       },
     },
   ];
@@ -342,6 +361,7 @@ async function getLeanPlacesForMap(queryData) {
     keyword = "",
     advanceFilters = {},
     userId = null,
+    timezone = "UTC",
   } = queryData;
 
   const kw = String(keyword || "").trim().toLowerCase();
@@ -360,7 +380,7 @@ async function getLeanPlacesForMap(queryData) {
   } else {
     const bq = quantizeBounds(bounds);
     markers = await cache({
-      namespace: "maps:places:lean:v4",
+      namespace: "maps:places:lean:v5",
       params: { b: bq },
       ttl: 30,
       memoryTtl: 15,
@@ -369,6 +389,7 @@ async function getLeanPlacesForMap(queryData) {
     });
   }
 
+  markers = markers.map((m) => withOpenStatus(m, timezone));
   if (!userId || !markers.length) {
     return markers;
   }
