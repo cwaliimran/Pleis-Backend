@@ -1,7 +1,6 @@
 const axios = require("axios");
 const crypto = require("crypto");
 const { v4: uuid } = require("uuid");
-const { createTransaction } = require("./monriRepository");
 const {
   getMonriBaseUrl,
   getMonriKey,
@@ -163,26 +162,9 @@ async function verifyTransaction(orderNumber) {
 }
 
 
-
-const createTransactionMonriOrder = async (req, res) => {
-  try {
-
-    const result = await createTransaction({
-      orderNumber: crypto.randomUUID(),
-      amount: 500,
-    })
-    return result;
-
-  } catch (err) {
-    
-  }
-};
-
-
 module.exports = {
   createPayByLink,
   verifyTransaction,
-  createTransactionMonriOrder,
   getMonriBaseUrl,
   parseMonriOrderXml,
   escapeXml,

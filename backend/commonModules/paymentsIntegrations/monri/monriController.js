@@ -5,13 +5,14 @@ const { sendResponse } = require("../../../helperUtils/responseUtil");
 
 const monriRepository = require("./monriRepository");
 const { confirmMonriCapture } = require("./monriCaptureCheck");
-const { verifyTransaction, createTransactionMonriOrder } = require("./monriService");
+const { verifyTransaction } = require("./monriService");
 const { checkPaymentStatusNow } = require("./monriReconcileService");
 const { UserBillingInformation } = require("../../transactions/UserBillingInformation");
 const {
   assertOrganizerBillkoReady,
 } = require("../billko/billkoCredentials");
 const { TicketingOrders } = require("@TicketingOrdersModel");
+const { TicketingBookings } = require("@TicketingBookingsModel");
 const { UserReservations } = require("@UserReservationsModel");
 const MenuOrders = require("@OrdersModel");
 const mongoose = require("mongoose");
@@ -63,6 +64,16 @@ function normalizeDbPaymentMethod(paymentMethod) {
 /** Euro amount → integer cents, safe for values like 3.675 (= 367.4999… in floating point). */
 const toCents = (value) => Math.round(Number((Number(value || 0) * 100).toFixed(6)));
 
+/** Ticket transfer charge on top of the ticket's transfer fee (guest app TRANSFER_FEE_PERCENT). */
+const TICKET_TRANSFER_CHARGE_PERCENT = 6;
+
+/** Euro total for a ticket transfer, rounded exactly like the guest app does. */
+function ticketTransferTotal(transferFee) {
+  const base = Number(transferFee) || 0;
+  const charge = Number(((base * TICKET_TRANSFER_CHARGE_PERCENT) / 100).toFixed(2));
+  return Number((base + charge).toFixed(2));
+}
+
 /**
  * Monri v1.4 §3.1–3.2: the server is the only source of the amount. The order's
  * total is computed by the backend when the order is placed; the amount the app
@@ -92,7 +103,9 @@ async function assertAmountMatchesOrder(orderType, orderNumber, amountCents, use
       if (userId && owner && String(owner) !== String(userId)) fail("order_not_found", 404);
       fail("order_not_payable", 409);
     }
-  } else if (orderType === "ticketingbookings") {
+  } else if (orderType === "ticketingbookings" || orderType === "combinedBooking") {
+    // combinedBooking = tickets + reservation booked together; the app pays the
+    // ticketing order the backend created, at its computed orderPricing.total.
     const order = await TicketingOrders.findById(orderNumber).select("orderPricing user paymentDetails.paymentStatus").lean();
     if (!order) fail("order_not_found", 404);
     expected = order.orderPricing?.total;
@@ -107,10 +120,19 @@ async function assertAmountMatchesOrder(orderType, orderNumber, amountCents, use
     expected = reservation.amount ?? reservation.priceBreakDown?.reservationFinalAmount;
     owner = reservation.userId;
     alreadyPaid = reservation.paymentDetails?.paymentStatus === "paid";
+  } else if (orderType === "tickettransfer") {
+    // Transfer price = the ticket's transfer fee + the 6 % transfer charge, the same
+    // formula the guest app shows (useTicketTransferPayment). Only the ticket's
+    // current holder may pay to transfer it.
+    const booking = await TicketingBookings.findById(orderNumber).select("user ticket.snapshot.transferFee").lean();
+    if (!booking) fail("order_not_found", 404);
+    expected = ticketTransferTotal(booking.ticket?.snapshot?.transferFee);
+    owner = booking.user;
   } else {
-    // combinedBooking / tickettransfer: no stored total wired yet — logged, see HANDOFF.md.
-    console.warn(`[monri] amount not verified for orderType=${orderType} orderNumber=${orderNumber}`);
-    return amountCents;
+    // Security (Monri review): every payable order type must have a server-side
+    // amount. Anything else (e.g. "subscription", which has its own server-priced
+    // flow) is refused instead of charging whatever amount the client sent.
+    fail("order_type_not_payable", 400);
   }
 
   if (userId && owner && String(owner) !== String(userId)) fail("order_not_found", 404);
@@ -281,275 +303,10 @@ async function createMonriCardPaymentUrl(sessionFields) {
 }
 
 
-exports.redirectToMonriWebPay = async (req, res) => {
-  try {
-    // --- REQUIRED PAYMENT DATA ---
-
-    const currency = getMonriCurrency();
-    const { amount, orderType, orderNumber } = req.query
-
-    // --- PERSIST TRANSACTION (so we can track it) ---
-    await monriRepository.createTransaction({
-      orderNumber: orderNumber,
-      amount,
-      currency,
-      orderType,
-      status: "pending",
-    });
-
-    const digest = generateDigest({
-      orderNumber,
-      amount,
-      currency,
-    });
-
-    // --- RENDER AUTO-SUBMIT FORM ---
-    res.send(`
-<!DOCTYPE html>
-<html>
-  <head>
-    <title>Redirecting to payment...</title>
-  </head>
-  <body onload="document.forms[0].submit()">
-    <p>Redirecting to secure payment...</p>
-
-    <form method="POST" action="${getMonriBaseUrl()}/v2/form">
-      <input type="hidden" name="authenticity_token" value="${getMonriAuthToken()}" />
-      <input type="hidden" name="transaction_type" value="purchase" />
-
-      <input type="hidden" name="order_number" value="${orderNumber}" />
-      <input type="hidden" name="order_info" value="Test payment" />
-
-      <input type="hidden" name="amount" value="${amount}" />
-      <input type="hidden" name="currency" value="${currency}" />
-      <input type="hidden" name="language" value="${getMonriLanguage()}" />
-
-      <input type="hidden" name="success_url_override" value="${getMonriSuccessUrl()}" />
-      <input type="hidden" name="cancel_url_override" value="${getMonriCancelUrl()}" />
-      <inputtype="hidden"name="ch_read_only"value="true"/>
-
-      <input type="hidden" name="digest" value="${digest}" />
-    </form>
-  </body>
-</html>
-    `);
-  } catch (error) {
-    console.error("Monri redirect error:", error);
-    return sendResponse({
-      res,
-      statusCode: 500,
-      translationKey: "payment_initialization_failed",
-      error,
-    });
-  }
-};
-
-exports.redirectToMonriWalletPay = async (req, res) => {
-  try {
-    const currency = getMonriCurrency();
-    let { amount, orderType, orderNumber } = req.query;
-
-    if (!orderNumber || !orderType || amount === undefined || amount === "") {
-      return res.status(400).send("Missing required query params: amount, orderType, orderNumber");
-    }
-
-    amount = Number(amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return res.status(400).send("Invalid amount");
-    }
-
-    // Apple Pay is Apple-only, Google Pay is Android-only. A desktop browser
-    // (no mobile UA) still sees both.
-    const walletUa = String(req.headers["user-agent"] || "");
-    const showApplePay = !/Android/i.test(walletUa);
-    const showGooglePay = !/iPhone|iPad|iPod/i.test(walletUa);
-
-    // Save transaction
-    await monriRepository.createTransaction({
-      orderNumber,
-      amount,
-      currency,
-      orderType,
-      status: "pending",
-    });
-
-    // Create Monri payment session
-    const payload = {
-      amount,
-      currency,
-      order_number: orderNumber,
-      transaction_type: "purchase",
-      order_info: "Mobile payment",
-      scenario: "charge",
-    };
-
-    const body = JSON.stringify(payload);
-    const authorization = buildAuthorizationHeader({ body });
-
-    const response = await axios.post(
-      `${getMonriBaseUrl()}/v2/payment/new`,
-      body,
-      {
-        headers: {
-          Authorization: authorization,
-          "Content-Type": "application/json",
-        },
-      }
-    );
-
-    const clientSecret = response.data.client_secret;
-    const trxToken = response.data.id;
-
-    res.send(`
-<!DOCTYPE html>
-<html>
-<head>
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<script src="${getMonriBaseUrl()}/dist/components.js"></script>
-
-<style>
-body {
-  font-family: sans-serif;
-  padding: 20px;
-}
-
-h3 {
-  margin-bottom: 20px;
-}
-
-#card {
-  margin-bottom: 25px;
-}
-
-#apple-pay,
-#google-pay {
-  margin-top: 15px;
-}
-
-button {
-  margin-top: 15px;
-  padding: 10px 16px;
-  font-size: 16px;
-}
-</style>
-</head>
-
-<body>
-
-<h3>Select payment method</h3>
-
-<div id="card"></div>
-<button id="payBtn">Pay with Card</button>
-
-${showApplePay ? '<div id="apple-pay"></div>' : ""}
-${showGooglePay ? '<div id="google-pay"></div>' : ""}
-
-<script>
-
-const monri = Monri("${getMonriAuthToken()}", {
-  environment: "${getMonriComponentsEnv()}"
-});
-
-const components = monri.components({
-  clientSecret: "${clientSecret}"
-});
-
-/* -----------------------
-   CARD PAYMENT
------------------------ */
-
-const card = components.create("card");
-card.mount("card");
-
-document.getElementById("payBtn").onclick = async function() {
-
-  try {
-
-    const result = await card.tokenize();
-
-    if(result.status === "success") {
-
-      window.location.href =
-        "${getMonriSuccessUrl()}?order_number=${orderNumber}";
-
-    } else {
-
-      alert("Payment failed");
-
-    }
-
-  } catch(e) {
-    alert("Payment error");
-  }
-};
-
-
-${showApplePay ? `
-const applePay = components.create("apple-pay", {
-  trx_token: "${trxToken}",
-  environment: "${getMonriComponentsEnv()}",
-  transaction: {
-    ch_full_name: "Test User",
-    address: "Street 1",
-    city: "Zagreb",
-    zip: "10000",
-    phone: "+385991234567",
-    country: "${getMonriCountry()}",
-    email: "test@test.com",
-    orderInfo: "Mobile payment",
-    language: "${getMonriLanguage()}",
-    ch_read_only: "true",
-  }
-});
-applePay.mount("apple-pay");
-applePay.on("paymentSuccess", function() {
-  window.location.href = "${getMonriSuccessUrl()}?order_number=${orderNumber}";
-});
-applePay.on("paymentError", function() {
-  window.location.href = "${getMonriCancelUrl()}";
-});
-` : ""}
-
-${showGooglePay ? `
-const googlePay = components.create("google-pay", {
-  trx_token: "${trxToken}",
-  environment: "${getMonriComponentsEnv()}",
-  countryCode: "${getMonriCountry()}",
-  currencyCode: "${getMonriCurrency()}",
-  ch_read_only: "true",
-});
-googlePay.mount("google-pay");
-googlePay.on("paymentSuccess", function() {
-  window.location.href = "${getMonriSuccessUrl()}?order_number=${orderNumber}";
-});
-googlePay.on("paymentError", function() {
-  window.location.href = "${getMonriCancelUrl()}";
-});
-` : ""}
-
-
-
-</script>
-
-</body>
-</html>
-`);
-  } catch (err) {
-    console.error("Wallet pay init failed:", err.response?.data || err);
-    const msg =
-      err.response?.data?.message ||
-      err.message ||
-      "Payment init failed";
-    // Client/config problems should not look like unexplained 500s
-    const status =
-      err.response?.status >= 400 && err.response?.status < 500
-        ? 400
-        : err.code === "ENOTFOUND" || err.code === "ECONNREFUSED"
-          ? 502
-          : 500;
-    res.status(status).send(typeof msg === "string" ? msg : "Payment init failed");
-  }
-};
+// Security (Monri review): the unauthenticated /redirect, /wallet-pay and /payment-intent
+// handlers were removed. They took amount and order number from the query, overwrote the
+// stored payment amount and signed a Monri form for it. Every payment now starts from the
+// authenticated, amount-checked createWebPaySession below.
 
 
 
@@ -816,57 +573,6 @@ exports.handleCancel = async (req, res) => {
 };
 
 
-
-exports.createClientSecret = async (req, res) => {
-  try {
-    let { amount, currency = getMonriCurrency(), orderInfo } = req.body;
-
-    amount = Number(amount);
-    if (!Number.isInteger(amount)) {
-      return sendResponse({
-        res,
-        statusCode: 400,
-        translationKey: "amount_must_be_integer_minor_units",
-      });
-    }
-
-    const payload = {
-      amount,
-      order_number: crypto.randomUUID(),
-      currency,
-      transaction_type: "purchase",
-      order_info: orderInfo,
-      scenario: "charge",
-    };
-
-    const body = JSON.stringify(payload);
-
-    const authorization = buildAuthorizationHeader({ body });
-
-    const response = await axios.post(
-      `${getMonriBaseUrl()}/v2/payment/new`,
-      body,
-      {
-        headers: {
-          Authorization: authorization,
-          "Content-Type": "application/json",
-        },
-      }
-    );
-
-    return res.json({
-      clientSecret: response.data.client_secret,
-      status: response.data.status,
-    });
-  } catch (err) {
-    console.error("Monri error:", err.response?.data || err);
-    return sendResponse({
-      res,
-      statusCode: 500,
-      translationKey: "failed_to_create_payment",
-    });
-  }
-};
 
 exports.createWebPaySession = async (req, res) => {
   try {

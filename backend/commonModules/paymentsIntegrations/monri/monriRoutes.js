@@ -1,10 +1,7 @@
 const express = require("express");
 const {
-  redirectToMonriWebPay,
-  redirectToMonriWalletPay,
   handleSuccess,
   handleCancel,
-  createClientSecret,
   createWebPaySession,
   refundPayment,
   getPaymentStatus,
@@ -18,10 +15,6 @@ const router = express.Router();
 router.get("/web-pay-session", auth, createWebPaySession);
 // Back button left the WebView without success/cancel redirect: ask Monri now.
 router.get("/status/:orderNumber", auth, getPaymentStatus);
-
-router.get("/redirect", redirectToMonriWebPay);
-router.get("/wallet-pay", redirectToMonriWalletPay);
-router.post("/payment-intent", createClientSecret);
 
 
 // Monri browser redirect (GET) + merchant callback / form POST

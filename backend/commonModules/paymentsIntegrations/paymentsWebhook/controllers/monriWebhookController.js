@@ -1,6 +1,5 @@
 const { default: mongoose } = require("mongoose");
 const { processPaymentWebhook, getOrdersTransactionsService, getOrdersTransactionDetailsService, getTransactionStatsService } = require("../services/paymentWebhookService");
-const { verifyMonriSignature } = require("../utils/monriSignature");
 const { parsePaginationParams, sendResponse, getReadableErrorMessage, validateParams } = require("../../../../helperUtils/responseUtil");
 const { resolveTransactionScope } = require("../../ledger/transactionList/transactionScope");
 
@@ -15,8 +14,6 @@ const { confirmMonriCapture } = require("../../monri/monriCaptureCheck");
 
 const monriWebhookController = async (req, res) => {
   try {
-    // verifyMonriSignature(req);
-
     let { _id: userId } = req.user
 
 
