@@ -87,13 +87,14 @@ const downloadTransactions = async (req, res) => {
             endDate,
         });
 
-        res.setHeader("Content-Type", "text/csv");
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader(
             "Content-Disposition",
             `attachment; filename=transactions_${Date.now()}.csv`
         );
 
-        return res.send(csvString); // ✅ RAW RESPONSE
+        // Byte-order mark so Excel reads the file as UTF-8 (č, ć, š, ž, đ, €).
+        return res.send(`\uFEFF${csvString}`);
     } catch (error) {
         const err = getReadableErrorMessage(error);
         return sendResponse({

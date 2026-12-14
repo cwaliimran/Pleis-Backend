@@ -141,12 +141,9 @@ function buildLedgerEntryInput(event) {
   const isOffApp =
     event.paymentChannel === "offapp" ||
     (module === "ORDERING" && OFF_APP_PAYMENT_METHODS.has(method));
-  if (isOffApp && !ledgerV17RowsEnabled()) {
-    payout.payoutStatus = "EXCLUDED";
-    payout.exclusionReason = EXCLUSION_REASONS.OFF_APP_PAYMENT;
-    payout.excludedAt = new Date();
-    payout.excludedBy = null;
-  }
+  // Off-app (paid at the venue): PENDING on the off-app track, never EXCLUDED
+  // (Q&A-5 #11, Payout v16): nothing is paid out, but the commission on it is
+  // charged. The off-app channel keeps it out of the in-app payout run.
 
   const notesParts = [event.notes || ""].filter(Boolean);
 
