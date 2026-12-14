@@ -7,6 +7,9 @@ const TERMINAL_STATUSES = ["paid", "refunded"];
  * - New orderNumber → insert
  * - Existing pending/failed/cancelled/invalid → allow retry overwrite
  * - Existing paid/refunded → reject (do not overwrite)
+ * - Existing attempt of another order type → reject. A retry may refresh the
+ *   amount (callers pass a server-verified amount) but never turn one kind of
+ *   order into another, e.g. a company subscription payment into a menu order.
  */
 const createTransaction = async (data) => {
   const existing = await MonriTransaction.findOne({
@@ -18,6 +21,15 @@ const createTransaction = async (data) => {
       `Order ${data.orderNumber} already ${existing.status}`
     );
     error.code = "ORDER_ALREADY_FINALIZED";
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const changesOrderType =
+    existing && existing.orderType && data.orderType && existing.orderType !== data.orderType;
+  if (changesOrderType || (existing?.subscriptionPayment?.kind && data.orderType !== "subscription")) {
+    const error = new Error("payment_order_type_conflict");
+    error.code = "ORDER_TYPE_CONFLICT";
     error.statusCode = 409;
     throw error;
   }

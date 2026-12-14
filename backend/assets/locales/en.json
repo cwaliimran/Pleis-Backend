@@ -951,6 +951,7 @@
   "payment_amount_mismatch": "The amount to pay no longer matches your order. Please reopen the order and try again.",
   "order_already_paid": "This order is already paid.",
   "order_not_payable": "This order can no longer be paid. Please place a new order.",
+  "order_type_not_payable": "This payment cannot be started here.",
   "refund_not_allowed": "Only a superadmin can refund a payment.",
   "order_not_refundable": "This order wasn't paid through Pleis, so there is nothing to refund.",
   "refund_blocked_by_statement": "This order is in a payout statement. Cancel the statement first, then refund.",

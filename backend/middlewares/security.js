@@ -138,7 +138,18 @@ const securityMiddleware = (app, options = {}) => {
 
   // Body parser limits (Express) — keep modest to reduce payload DoS;
   // file uploads should use multer, not giant JSON bodies.
-  app.use(express.json({ limit: maxRequestSize }));
+  app.use(
+    express.json({
+      limit: maxRequestSize,
+      // Monri signs the exact bytes of its callback (WP3-callback = sha512(key + body)),
+      // so keep them for that one route; re-serialising req.body would not match.
+      verify: (req, res, buf) => {
+        if (req.originalUrl && req.originalUrl.startsWith("/api/v1/webhooks/monri/callback")) {
+          req.rawBody = buf.toString("utf8");
+        }
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: maxRequestSize }));
 
   // Optional JSON error for CORS

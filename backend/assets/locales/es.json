@@ -38,6 +38,7 @@
   "payment_amount_mismatch": "El importe a pagar ya no coincide con tu pedido. Vuelve a abrir el pedido e inténtalo de nuevo.",
   "order_already_paid": "Este pedido ya está pagado.",
   "order_not_payable": "Este pedido ya no se puede pagar. Haz un nuevo pedido.",
+  "order_type_not_payable": "Este pago no se puede iniciar aquí.",
   "refund_not_allowed": "Solo un superadministrador puede reembolsar un pago.",
   "order_not_refundable": "Este pedido no se pagó a través de Pleis, así que no hay nada que reembolsar.",
   "refund_blocked_by_statement": "Este pedido está en un extracto de pago. Cancela primero el extracto y luego reembolsa.",

@@ -41,6 +41,10 @@ const FIREBASE_DATABASE_URL = "https://pleis-4fb7b.firebaseio.com";
 
 /** Stable CORS allowlist brand origins (machine/LAN IPs belong in EXTRA_CORS_ORIGINS). */
 const CORS_BRAND_ORIGINS = [
+  // Admin panel behind Azure Front Door.
+  "https://pleis.app",
+  "https://www.pleis.app",
+  "https://admin.pleis.app",
   "https://pleis.com",
   "https://www.pleis.com",
   "https://dev.pleis.com",
