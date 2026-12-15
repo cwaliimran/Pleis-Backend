@@ -222,7 +222,21 @@ async function recordReservation(attempt) {
     penaltyEntryId = penalty?._id || null;
     if (penaltyEntryId) await RefundAttempt.updateOne({ _id: attempt._id }, { $set: { penaltyEntryId } });
   }
-  return { closes: true, voucherCancelled: Boolean(liveVoucher), reservationCancelled, penaltyEntryId };
+  // A refund invalidates the reservation commission (client 15.12.2026): a row
+  // already written at check-in or no-show is netted out by a reverse row.
+  const { invalidateReservationCommission } = require("../ledger/reservationCommissionRow");
+  const commissionReverse = await invalidateReservationCommission({
+    reservationId: reservation._id,
+    refundNumber: attempt.refundNumber || null,
+    at: attempt.approvedAt || new Date(),
+  });
+  return {
+    closes: true,
+    voucherCancelled: Boolean(liveVoucher),
+    reservationCancelled,
+    penaltyEntryId,
+    commissionReverseEntryId: commissionReverse?._id || null,
+  };
 }
 
 async function recordTicketing(attempt) {

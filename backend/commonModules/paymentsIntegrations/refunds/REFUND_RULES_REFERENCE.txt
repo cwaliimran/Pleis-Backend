@@ -322,3 +322,21 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
     Code: refunds/offAppRefund.js (previewOffAppRefund, markOffAppRefunded);
     refundRoutes.js POST /offapp/preview, POST /offapp; refundSideEffects.js offapp branch;
     ledger/offAppFiscalizeService.js offAppEligibleQuery and the batch credit.
+
+9.3 Reservation commission (decided 15.12.2026, Payout v16 §2.2 kept): commission is charged
+    only at check-in, automatic check-in or no-show, as its own reservation_commission row,
+    PENDING and eligible at once, so it goes into the next statement. The prepayment row keeps
+    commission 0. A reservation cancelled or refunded before that has no commission row.
+    - A refund invalidates it ("if refund or cancel happens, no commission goes through"):
+      a prepayment refunded in full gets no row at a later check-in, and a row already
+      written (refund after check-in or no-show: duplicate or wrong amount, chargeback) is
+      netted out by a reverse row res_commission_rev:<reservationId> (commission −C,
+      organizer +C, Pleis −C), written once by the refund's record step, so the pair is
+      €0 in the statement. Rows are never edited.
+    - The transaction drawer of a prepayment shows the split as it will be: the commission
+      (rate, floor, cap of the Company) and the organizer net / Pleis net after it.
+      pending = not checked in yet (what check-in would charge now); charged = the row exists;
+      not charged = cancelled, declined or refunded.
+    Code: ledger/transactionList/transactionListService.js reservationCommissionOf;
+    admin panel transaction-detail-modal.tsx (Money split); ledger/reservationCommissionRow.js
+    invalidateReservationCommission, called from refundSideEffects.js recordReservation.
