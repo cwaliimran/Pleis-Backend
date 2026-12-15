@@ -552,6 +552,7 @@ const COMMISSION_SOURCE = {
   checkin: "Check-in",
   auto_checkin: "Automatic check-in 48 hours after the slot ended",
   no_show: "No-show",
+  refunded: "Refund of the prepayment · the commission is given back",
 };
 
 function orderContentOf(entry, ctx) {
@@ -1249,6 +1250,64 @@ async function listTransactions(scope, query = {}) {
   };
 }
 
+/**
+ * A reservation prepayment carries no commission: its reservation_commission
+ * row is written at check-in or no-show (Payout v16 §2.2) and goes into the
+ * next statement. The drawer shows the split as it will be (client 15.12.2026):
+ *   charged      the row exists: its amount
+ *   pending      not checked in yet: what check-in would charge now, with the
+ *                Company's rate, floor and cap (same as recordReservationCommission)
+ *   not_charged  cancelled or refunded: no row, or its row netted out by the refund
+ */
+async function reservationCommissionOf(entry, moneySplit) {
+  const [written, reversed] = await Promise.all([
+    PaymentLedgerEntry.findOne({ entryKey: `res_commission:${String(entry.orderId)}` })
+      .select("commissionCents rates capturedAt notes")
+      .lean(),
+    PaymentLedgerEntry.exists({ entryKey: `res_commission_rev:${String(entry.orderId)}` }),
+  ]);
+  // A refund nets the row out: no commission goes through.
+  const charged = reversed ? null : written;
+  const { UserReservations } = require("@UserReservationsModel");
+  const reservation = charged
+    ? null
+    : await UserReservations.findById(entry.orderId).select("status").lean();
+  const prepaidLeft = Math.max(
+    0,
+    Math.round(Number(entry.capturedCents ?? entry.amountCents) || 0) - Math.round(Number(entry.refundedBaseCents) || 0),
+  );
+
+  let state;
+  let cents = 0;
+  let rates = entry.rates || {};
+  if (charged) {
+    state = "charged";
+    cents = Math.round(Number(charged.commissionCents) || 0);
+    rates = charged.rates || rates;
+  } else if (reversed || !prepaidLeft || ["cancelled", "rejected"].includes(String(reservation?.status))) {
+    state = "not_charged";
+  } else {
+    state = "pending";
+    rates = await resolveRates({ module: "RESERVATION", companyId: entry.companyOrganizer || null });
+    cents = feeModel.reservationCommissionCents({ prepaidCents: prepaidLeft, rates });
+  }
+  const kind = charged ? String(charged.notes || "").split("·").pop().trim() : null;
+  const plus = (euro, c) => (euro == null ? null : Math.round(Number(euro) * 100 - c) / 100);
+  return {
+    state,
+    amount: centsToEuro(cents),
+    rate: ratePct(rates.commission),
+    floor: rates.floorCents != null ? centsToEuro(rates.floorCents) : null,
+    cap: rates.capCents ? centsToEuro(rates.capCents) : null,
+    chargedAt: charged?.capturedAt || null,
+    chargedOn: kind ? COMMISSION_SOURCE[kind] || null : null,
+    status: reservation?.status || null,
+    // The split once the commission is charged.
+    organizerNet: plus(moneySplit.organizerNet, cents),
+    pleisNet: moneySplit.pleisNet != null ? plus(moneySplit.pleisNet, -cents) : null,
+  };
+}
+
 async function getTransaction(scope, id) {
   if (!ObjectId.isValid(String(id))) return null;
   const { match } = await buildMatch(scope, {});
@@ -1299,6 +1358,9 @@ async function getTransaction(scope, id) {
       status: r.status,
       capturedAt: r.capturedAt,
     }));
+  if (entry.transactionType === "reservation_purchase") {
+    row.detail.moneySplit.reservationCommission = await reservationCommissionOf(entry, row.detail.moneySplit);
+  }
   if (row.detail.reverse) {
     const original = linkedFull.find((r) => r.id === row.detail.reverse.reversesEntryId);
     if (original) {
