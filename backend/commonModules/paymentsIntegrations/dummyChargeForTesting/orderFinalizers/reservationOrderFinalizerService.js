@@ -365,6 +365,7 @@ const reservationOrderFinalizerService = async ({ reservationId, result }) => {
           companyPoints,
           globalPoints,
           menuOrder: menuOrder,
+          source: { domainType: "userreservations", entityId: userReservation._id },
         });
       } catch (err) {
         console.error("[LOYALTY] Reservation side effect failed:", err);

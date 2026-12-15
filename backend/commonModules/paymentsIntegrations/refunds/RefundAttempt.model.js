@@ -43,7 +43,7 @@ const refundAttemptSchema = new mongoose.Schema(
     ],
     /** Where it was started: dialog, order_reject, reservation_cancel, guest_cancel, late_capture, event_cancel, chargeback, legacy. */
     source: { type: String, default: "dialog" },
-    channel: { type: String, enum: ["monri", "voucher", "chargeback"], required: true },
+    channel: { type: String, enum: ["monri", "voucher", "chargeback", "offapp"], required: true },
 
     amounts: {
       _id: false,

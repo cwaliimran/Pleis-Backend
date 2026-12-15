@@ -56,10 +56,11 @@ const CORS_BRAND_ORIGINS = [
 /**
  * Ledger rate defaults (Logging Schema v17 rate snapshots; Subscription v3.5 §1.1).
  * Fractions: 0.015 = 1.5 %. Order of precedence when a payment is recorded:
- *   1. Price Management (SubscriptionSettings.commissions.processingFee, …)
- *   2. .env: PLEIS_PROCESSING_RATE, PLEIS_GATEWAY_RATE, PLEIS_RESERVATION_COMMISSION,
- *      PLEIS_RESERVATION_FLOOR_CENTS, PLEIS_RESERVATION_CAP_CENTS
- *   3. these constants
+ *   1. the Company's own override (CompanySubscription.comm)
+ *   2. Price Management (SubscriptionSettings.commissions.processingFee, …)
+ *   3. .env: PLEIS_PROCESSING_RATE, PLEIS_GATEWAY_RATE (no .env value for the
+ *      reservation commission, floor or cap: they are set in Price Management)
+ *   4. these constants
  * The gateway rate can also be versioned in the psp_rate collection (PspRate model).
  */
 const LEDGER_RATE_DEFAULTS = {
@@ -124,14 +125,38 @@ function resolvePleisLinkBase() {
 }
 
 /**
+ * Base of the public links under `api/` (referral, club invite, "open in the
+ * app" in emails). The link domain may forward only `/q/*` and `/.well-known/*`
+ * to the backend (pleis.app is the website behind Front Door and answers 404
+ * for `/api/...`), so these links go to the API host, which serves the backend
+ * at its root. PLEIS_API_LINK_BASE_URL overrides it; otherwise it is the root
+ * of API_BASE_URL, and the link base when neither is set.
+ */
+function resolvePleisApiLinkBase() {
+  const explicit = envOr("PLEIS_API_LINK_BASE_URL", "");
+  if (explicit) return explicit.endsWith("/") ? explicit : `${explicit}/`;
+  const apiBase = envOr("API_BASE_URL", "");
+  if (apiBase) {
+    try {
+      return `${new URL(apiBase).origin}/`;
+    } catch (error) {
+      // Not a full URL: fall back to the link base.
+    }
+  }
+  return resolvePleisLinkBase();
+}
+
+/**
  * The one place public links are built: `<link base><path>`.
  * `path` is relative to the server root, e.g. `q/<token>` or
- * `api/v1/app/global-referral/share?id=…`. Empty when no base is configured.
+ * `api/v1/app/global-referral/share?id=…`. Paths under `api/` use the API
+ * link base (see resolvePleisApiLinkBase). Empty when no base is configured.
  */
 function buildPleisLink(path) {
-  const base = resolvePleisLinkBase();
+  const cleanPath = String(path || "").replace(/^\/+/, "");
+  const base = /^api\//.test(cleanPath) ? resolvePleisApiLinkBase() : resolvePleisLinkBase();
   if (!base) return "";
-  return `${base}${String(path || "").replace(/^\/+/, "")}`;
+  return `${base}${cleanPath}`;
 }
 
 function resolvePleisAndroidPackage() {

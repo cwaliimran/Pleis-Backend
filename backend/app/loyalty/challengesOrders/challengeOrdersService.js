@@ -36,11 +36,13 @@ const issueChallengeRewardOrder = async ({
   const companyOrganizer = challenge.companyOrganizer;
   const userId = lockedOrder.user;
 
-  // Avoid double-issuing if completion is retried
+  // Avoid double-issuing if completion is retried. A reward taken back by a
+  // refund (revokedAt) does not count: the challenge was completed again.
   const existing = await RewardsOrders.findOne({
     user: userId,
     sourceType: "loyaltychallengesorders",
     sourceId: lockedOrder._id,
+    revokedAt: null,
   }).session(session);
 
   if (existing) return existing;
@@ -284,6 +286,7 @@ const resolveChallengeByTaskTypeService = async ({
   value = 1,
   items = [],
   req = null,
+  source = null, // purchase behind the progress ({ domainType, entityId }), for refunds
 }) => {
   // Challenge progress requires active club membership (same gate as earning points)
   const isMember = await isClubMember(userId, companyOrganizer);
@@ -297,6 +300,7 @@ const resolveChallengeByTaskTypeService = async ({
       companyOrganizer,
       items,
       req,
+      source,
     });
   }
 
@@ -306,6 +310,7 @@ const resolveChallengeByTaskTypeService = async ({
     taskType,
     value,
     req,
+    source,
   });
 };
 
@@ -315,6 +320,7 @@ const resolveBuyMenuItemChallengeService = async ({
   companyOrganizer,
   items = [],
   req = null,
+  source = null,
 }) => {
 
 
@@ -376,7 +382,9 @@ console.log("resolveBuyMenuItemChallengeService===>", JSON.stringify(items, null
       const updated = await repo.incrementChallengeProgress({
         userId,
         challengeId: challenge._id,
-        value: incomingQty
+        value: incomingQty,
+        source,
+        ref: menuItemId,
       });
 
       if (!updated) continue;
@@ -436,6 +444,7 @@ const resolveGenericTaskTypeService = async ({
   taskType,
   value = 1,
   req = null,
+  source = null,
 }) => {
 
   let remaining = value;
@@ -492,7 +501,8 @@ const resolveGenericTaskTypeService = async ({
       const result =
         await repo.incrementChallengeProgressWithOverflow({
           orderId: order._id,
-          value: remaining
+          value: remaining,
+          source,
         });
 
       if (!result) {
@@ -674,8 +684,10 @@ const finalizeChallengeCompletion = async (order, { maxRetries = 3, req = null }
                 session
               );
 
-            if (bookingResult?._id) {
-              ticketOrderId = bookingResult._id;
+            // The service returns { order, tickets }.
+            const issuedTicketOrder = bookingResult?.order || bookingResult;
+            if (issuedTicketOrder?._id) {
+              ticketOrderId = issuedTicketOrder._id;
               ticketStatus = "issued";
             }
 

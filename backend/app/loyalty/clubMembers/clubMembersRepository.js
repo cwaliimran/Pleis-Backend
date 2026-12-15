@@ -145,30 +145,10 @@ const ensureClubMemberWallet = async (
 // ==========================================================
 // HELPER: Calculate 12-Month Earned Points from Unified Transactions
 // ==========================================================
+// Net of refunds: a refunded purchase's points never count toward the tier.
 const getEarnedPointsLast12Months = async (userId, companyOrganizer, session) => {
-  const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
-
-  const rows = await UnifiedWalletTransactions.aggregate([
-    {
-      $match: {
-        user: new mongoose.Types.ObjectId(userId),
-        companyOrganizer: new mongoose.Types.ObjectId(companyOrganizer),
-        walletType: "companyLoyalty",
-        type: "earn",
-        createdAt: { $gte: oneYearAgo }
-      }
-    },
-    {
-      $group: {
-        _id: null,
-        total: { $sum: "$points.total" }
-      }
-    }
-  ],
-    { session }
-  );
-
-  return rows.length ? rows[0].total : 0;
+  const { netEarnedPointsLast12Months } = require("../../../commonModules/transactions/earnedPointsWindow");
+  return netEarnedPointsLast12Months({ userId, walletType: "companyLoyalty", companyOrganizer, session });
 };
 
 // ==========================================================
@@ -241,6 +221,7 @@ const checkLoyaltyTierPromotion = async (
     {
       $set: {
         level: promotionTarget._id,
+        previousLevel: currentLevel._id,
         lastEvaluated: new Date(),
       },
     },

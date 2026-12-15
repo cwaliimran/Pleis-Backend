@@ -81,6 +81,9 @@ function isOffAppEntry(entry) {
 /**
  * Eligible for a new off-app batch: ORDERING, off-app channel/method,
  * not yet in an off-app batch, off-app fiscalization not done.
+ * Refunds outside the app (refunds/offAppRefund.js): a sale refunded before any
+ * batch billed it is left out together with its reverse row (no commission);
+ * the reverse row of a sale already billed goes in as a commission credit.
  */
 function offAppEligibleQuery(periodStart, periodEnd) {
   return {
@@ -102,7 +105,35 @@ function offAppEligibleQuery(periodStart, periodEnd) {
           { offAppFiscalizationStatus: "NOT_FISCALIZED" },
         ],
       },
+      {
+        $nor: [
+          { transactionType: /_purchase$/, status: "refunded" },
+          { "refund.offAppNetsOriginal": true },
+          { transactionType: /_refund$/, status: { $ne: "completed" } },
+        ],
+      },
     ],
+  };
+}
+
+/**
+ * Commission Pleis bills on one off-app row, and the order amount it adds to the
+ * batch. A sale bills its commission; a refund outside the app (reverse row)
+ * gives that commission back as a negative amount, so Pleis keeps no commission
+ * on money the venue returned to the guest.
+ */
+function offAppBillable(entry, rates) {
+  if (/_refund$/.test(entry.transactionType || "")) {
+    return {
+      billable: Math.round(Number(entry.commissionCents) || 0),
+      received: Math.round(Number(entry.grossCents) || 0),
+    };
+  }
+  const split = splitLedgerEntry(entry, rates);
+  const received = Math.round(Number(split.receivedCents) || 0);
+  return {
+    billable: Math.max(0, received - Math.round(Number(split.organizerNetCents) || 0)),
+    received,
   };
 }
 
@@ -146,14 +177,7 @@ async function generateOffAppBatch({ endDay, periodStartDay, actorId, notes }) {
     if (!isOffAppEntry(entry) && entry.paymentChannel !== "offapp") {
       // paymentMethod match already in query
     }
-    const split = splitLedgerEntry(entry, offAppRates);
-    const billable = Math.max(
-      0,
-      Math.round(Number(split.receivedCents) || 0) -
-        Math.round(Number(split.organizerNetCents) || 0),
-    );
-    orderGross += Math.round(Number(split.receivedCents) || 0);
-    commissionTotal += billable;
+    const { billable, received } = offAppBillable(entry, offAppRates);
     const orgKey = String(entry.companyOrganizer || "");
     const prev = byOrg.get(orgKey) || {
       companyOrganizerId: orgKey,
@@ -161,15 +185,25 @@ async function generateOffAppBatch({ endDay, periodStartDay, actorId, notes }) {
       commissionCents: 0,
       entryIds: [],
     };
-    prev.orderGrossCents += Math.round(Number(split.receivedCents) || 0);
+    prev.orderGrossCents += received;
     prev.commissionCents += billable;
     prev.entryIds.push(entry._id);
     byOrg.set(orgKey, prev);
   }
 
+  // An organizer whose refund credits are larger than the commission of the
+  // period stays out of this batch: the rows wait, credit included, for the
+  // organizer's next off-app sales, so the credit is never lost.
+  const organizerLines = [...byOrg.values()].filter((line) => line.commissionCents >= 0);
+  if (!organizerLines.length) {
+    return { empty: true, periodStart, periodEnd, creditCarried: byOrg.size };
+  }
+  for (const line of organizerLines) {
+    orderGross += line.orderGrossCents;
+    commissionTotal += line.commissionCents;
+  }
   const ref = batchReference();
-  const organizerLines = [...byOrg.values()];
-  const entryIds = entries.map((e) => e._id);
+  const entryIds = organizerLines.flatMap((line) => line.entryIds);
 
   const batch = await OffAppFiscalBatch.create({
     batchReference: ref,
@@ -178,7 +212,7 @@ async function generateOffAppBatch({ endDay, periodStartDay, actorId, notes }) {
     periodEnd,
     orderGrossCents: orderGross,
     commissionTotalCents: commissionTotal,
-    lineCount: entries.length,
+    lineCount: entryIds.length,
     entryIds,
     organizerLines,
     ratesSnapshot: offAppRates,
@@ -189,7 +223,7 @@ async function generateOffAppBatch({ endDay, periodStartDay, actorId, notes }) {
         action: "GENERATE",
         actor: actorId || null,
         at: new Date(),
-        detail: { lineCount: entries.length },
+        detail: { lineCount: entryIds.length, creditCarriedOrganizers: byOrg.size - organizerLines.length },
       },
     ],
   });
@@ -294,12 +328,7 @@ async function confirmOffAppBatch(idOrRef, { actorId, forceLive = false } = {}) 
 
   const byOrg = new Map();
   for (const entry of entries) {
-    const split = splitLedgerEntry(entry, offAppRates);
-    const billable = Math.max(
-      0,
-      Math.round(Number(split.receivedCents) || 0) -
-        Math.round(Number(split.organizerNetCents) || 0),
-    );
+    const { billable } = offAppBillable(entry, offAppRates);
     const orgKey = String(entry.companyOrganizer || "");
     const prev = byOrg.get(orgKey) || {
       companyOrganizerId: orgKey,
@@ -319,7 +348,21 @@ async function confirmOffAppBatch(idOrRef, { actorId, forceLive = false } = {}) 
   const User = mongoose.model("User");
 
   for (const group of byOrg.values()) {
-    if (group.billableCommissionCents <= 0) {
+    if (group.billableCommissionCents < 0) {
+      // More refund credit than commission (a sale refunded after the batch was
+      // made): release the rows so the credit goes into the next batch.
+      await PaymentLedgerEntry.updateMany(
+        { _id: { $in: group.entryIds } },
+        { $set: { offAppBatchId: null, offAppFiscalizationStatus: null } },
+      );
+      organizerResults.push({
+        companyOrganizerId: group.companyOrganizerId,
+        skipped: true,
+        reason: "credit_carried_to_next_batch",
+      });
+      continue;
+    }
+    if (group.billableCommissionCents === 0) {
       await PaymentLedgerEntry.updateMany(
         { _id: { $in: group.entryIds } },
         {

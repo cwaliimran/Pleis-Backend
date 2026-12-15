@@ -112,8 +112,10 @@ they start with backend/ or a project name.
     - "Payout: Reverse row PENDING, eligible now … / inherits <state> and is selected
       together with <id>"                                   → as 1.1 / 1.2
     - "Guest: Loyalty points earned on the refunded part are reversed."
-                                                            → refundSideEffects.js reverseLoyalty
-                                                              (proportional, remainder on close)
+                                                            → refundLoyaltyReversal.js
+                                                              reverseLoyaltyForPurchase (via
+                                                              refundSideEffects.js reverseLoyalty;
+                                                              proportional, remainder on close)
 
 2.8 Confirmation step lines removed: "Original <id> becomes refunded / stays completed",
     "Documents: …", "Refund email Odluka o povratu sredstava to <email>",
@@ -237,7 +239,45 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
 
 8.3 Loyalty on refund: the reversed points also come off lifetime points (club and global),
     never below zero, so the member's level and "points earned" drop with the refund.
-    Code: refundSideEffects.js reverseLoyalty / lowerLifetimePoints.
+    Code: refundLoyaltyReversal.js takePoints / lowerLifetimePoints.
+
+8.6 Loyalty on refund takes back everything the purchase triggered (the closing refund takes
+    the rest), on both refund paths (v1.9 engine and the v1.4 menu order refund):
+    - points earned on the purchase (club and global wallets), in proportion to the refunded
+      amount;
+    - bonus points of menu item promotions it earned, for the menu items an items refund
+      returns (an amount refund returns no items: the bonus stays until the closing refund);
+      on the closing refund the promotion order is cancelled, so its claim limit frees up;
+    - progress it added to club and global challenges, only as far as what is left of the
+      purchase no longer covers what counted: points challenges by the refunded share,
+      buyMenuItem challenges by the menu items an items refund returns (none on an amount
+      refund). 3 cappuccinos that completed "buy 2" keep it when 1 is refunded.
+      A member's cycles of one challenge are one line of progress, taken off the newest cycle
+      first: a newer cycle fills the gap in an older completion and the completion stands;
+      only when the newer cycles are empty is the completion reopened and its reward taken
+      back: reward points, a reward not yet redeemed (status expired, revokedReason refund),
+      a special ticket not yet used (bookings cancelled). Emptied cycles above a reopened one
+      are removed, so a member keeps one open cycle per challenge.
+    Balances never go below zero. What cannot come back (points already spent, reward already
+    redeemed, ticket already used) is returned as `short` in the refund's sideEffects.loyalty.
+    Purchases are linked to what they triggered from 2026-12-15 (challenge order
+    contributions[], promotion order source); older purchases get only their points back.
+    Code: refundLoyaltyReversal.js; recording in handleLoyaltyEarningConsequences.js.
+
+8.7 Levels on refund (club tier, global status level; decided 2026-12-15):
+    - The 12-month points that decide a level count net of refunds everywhere (promotion,
+      the retain-points demotion cron, admin): what a refund took back comes off the purchase
+      it was earned on, never twice and never below zero for that purchase.
+    - A refund lowers the level only when the level was reached at or after the purchase
+      earned its points (lastEvaluated) and the net 12-month points no longer reach its entry
+      points. The member goes back to the level held before that promotion (previousLevel,
+      recorded on promotion from 2026-12-15) or the highest level the remaining points reach,
+      whichever is higher. The guest gets the usual "level updated" notice.
+    - A level reached before the purchase is not touched by the refund; the demotion cron
+      applies its retain rule to the net points as usual.
+    - After a refund lowered the level (levelRevisedByRefundAt), no further refund lowers it
+      until the member is promoted again; a repeat run that takes nothing back changes nothing.
+    Code: refundLoyaltyReversal.js reviseLevel; transactions/earnedPointsWindow.js.
 
 8.4 Transaction history: Total amount = Σ max(0, gross) + tips over non-failed rows (refunds do
     not reduce it). Pleis gross = commission + processing fee + service fee + P2 (organizer
@@ -248,3 +288,37 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
 
 8.5 Guest cancel in the free window refunds only with GUEST_RESERVATION_CANCEL_REFUND_ENABLED=true
     (and REFUNDS_V19_ENABLED=true). Off, the cancellation is saved with "refundRequested" only.
+
+9. Client review 15.12.2026
+
+9.1 Tickets never get a payment confirmation or a cancellation confirmation, also when the
+    order still has a confirmation issued before 11.12.2026. A ticket purchase has two Billko
+    invoices (service fee with the Pleis key, tickets with the organizer key); a ticket refund
+    stornos (whole) or corrects (some tickets) the ticket invoice with the organizer key and
+    never touches the service fee invoice. The storno needs BILLKO_FISCALIZE_ENABLED and
+    BILLKO_STORNO_ENABLED.
+    Code: confirmation/generator.js NO_CONFIRMATION_MODULES (issuePaymentConfirmation,
+    issueCancellationConfirmation); refundSideEffects.js cancelConfirmation;
+    fiscalDocuments/jobs/refundDocuments.js ticketDocument.
+
+9.2 Refunds outside the app (decided 15.12.2026): an off-app ORDERING payment (cash, the
+    venue's card terminal, other) can be marked refunded from the transaction history row
+    menu, "Mark as refunded". Whole amount only, once. Allowed: superadmin, and the
+    organizer or manager of the row's organization. Pleis sends no money (no Monri call,
+    no Billko document, no email); the guest gets the money back at the venue.
+    - The original row becomes refunded; one completed reverse row (paymentChannel offapp,
+      reason refunded_at_venue) negates it in full, so the commission comes back.
+    - Not billed yet (no offAppBatchId on the original): the pair stays out of the off-app
+      batch (refund.offAppNetsOriginal = true). Already billed: the reverse row goes into the
+      next off-app batch as a commission credit, so Pleis keeps no commission on it.
+      Generate and confirm both net the credit against the organizer's commission. An
+      organizer whose credits exceed the commission of the period stays out of the batch
+      (at confirm: the rows are released), and the credit waits for the next batch.
+    - The Monri refund path refuses an off-app row up front (paid_outside_pleis).
+    - The order becomes refunded and its loyalty is reversed as in 8.6 and 8.7 (points,
+      promotions, challenges, rewards, level). The guest gets the refund notification.
+    - Not gated by REFUNDS_V19_ENABLED. "Refund via Monri" and "Record chargeback" stay
+      unavailable on off-app rows.
+    Code: refunds/offAppRefund.js (previewOffAppRefund, markOffAppRefunded);
+    refundRoutes.js POST /offapp/preview, POST /offapp; refundSideEffects.js offapp branch;
+    ledger/offAppFiscalizeService.js offAppEligibleQuery and the batch credit.

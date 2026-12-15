@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { customAlphabet } = require("nanoid");
+const { challengeContributionSchema } = require("./challengeContributionSchema");
 const generateChallengeOrderId = customAlphabet('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', 6);
 
 const challengeOrderSchema = new mongoose.Schema(
@@ -57,10 +58,31 @@ const challengeOrderSchema = new mongoose.Schema(
     milestonesSent: { //for notifications progress milestones
       type: [Number],
       default: []
-    }
+    },
+
+    // Special ticket reward (rewardType specialTicket), set on completion
+    rewardTicketOrder: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TicketingOrder",
+      default: null,
+    },
+    ticketStatus: {
+      type: String,
+      enum: ["pending", "issued", "failed"],
+      default: null,
+    },
+
+    // Which purchase added how much progress, so a refund can take it back
+    // (refundLoyaltyReversal.js).
+    contributions: { type: [challengeContributionSchema], default: [] },
+
+    // Completions undone by a refund, with what happened to the reward.
+    reversals: { type: [mongoose.Schema.Types.Mixed], default: [] },
   },
   { timestamps: true }
 );
+
+challengeOrderSchema.index({ "contributions.entityId": 1 }, { sparse: true });
 
 challengeOrderSchema.index(
   { user: 1, challenge: 1, status: 1 }

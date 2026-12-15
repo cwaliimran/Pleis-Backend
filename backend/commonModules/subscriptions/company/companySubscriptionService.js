@@ -13,6 +13,8 @@ const { loadPlatformDefaults } = require("./platformDefaults");
 const ORGANIZER_FIELDS = ["modules", "orgs", "contract", "renewalMode"];
 const ADMIN_ONLY = ["px", "comm", "svc", "allow", "finalAmount", "status", "startDate"];
 const TXN_MODULES = ["ordering", "reservations", "ticketing"];
+/** comm overrides: commission rates and processing fee (%), reservation floor and cap (EUR). */
+const COMM_KEYS = ["ordering", "ticketing", "reservations", "proc", "resFloor", "resCap"];
 const set = (v) => v !== null && v !== undefined && v !== "";
 
 function fail(code, statusCode = 400, details = {}) {
@@ -81,8 +83,9 @@ function effectiveRates(sub, D) {
     },
     svc: { rate: pick(sub.svc?.rate, D.svc.rate), fix: pick(sub.svc?.fix, D.svc.fix), vat: pick(sub.svc?.vat, D.svc.vat) },
     allow: { res: pick(sub.allow?.res, D.allow.res), ord: pick(sub.allow?.ord, D.allow.ord) },
-    resFloor: D.resFloor,
-    resCap: D.resCap,
+    // Reservation commission floor & cap: the Company's own, else Price Management (euros).
+    resFloor: pick(sub.comm?.resFloor, D.resFloor),
+    resCap: pick(sub.comm?.resCap, D.resCap),
   };
 }
 
@@ -384,9 +387,10 @@ async function updateSubscription({ companyId, patch = {}, actor, now = new Date
         changeTypes.add("prices");
       }
     }
-    for (const [key, keys] of [["comm", ["ordering", "ticketing", "reservations", "proc"]], ["svc", ["rate", "fix", "vat"]], ["allow", ["res", "ord"]]]) {
+    for (const [key, keys] of [["comm", COMM_KEYS], ["svc", ["rate", "fix", "vat"]], ["allow", ["res", "ord"]]]) {
       if (patch[key] === undefined) continue;
-      const v = cleanOverride(patch[key], keys);
+      // A key the patch leaves out keeps its stored value (an empty string clears it).
+      const v = cleanOverride({ ...(sub[key] || {}), ...Object.fromEntries(Object.entries(patch[key] || {}).filter(([, x]) => x !== undefined)) }, keys);
       if (!sameJson(v, cleanOverride(sub[key], keys))) {
         $set[key] = v;
         changeTypes.add("rates");

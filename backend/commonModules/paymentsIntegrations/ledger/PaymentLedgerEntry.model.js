@@ -163,12 +163,14 @@ const paymentLedgerEntrySchema = new mongoose.Schema(
     refund: {
       type: {
         _id: false,
-        channel: { type: String, enum: ["monri", "voucher", "chargeback"] },
+        channel: { type: String, enum: ["monri", "voucher", "chargeback", "offapp"] },
         reasonCode: { type: String },
         causedBy: { type: String, enum: REFUND_CAUSES },
         baseCents: { type: Number },
         processingFeeCents: { type: Number },
         guestRetainedCents: { type: Number },
+        /** Off-app refund of a row the off-app batch never billed: the pair stays out of the batch. */
+        offAppNetsOriginal: { type: Boolean },
         number: { type: String },
         emailSentAt: { type: Date },
         /** Refund email delivery (phase 4): Mailgun id of the first send, mapped by api/mailgunWebhook.js. */

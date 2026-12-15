@@ -11,6 +11,7 @@ const mongoose = require("mongoose");
 const { sendUserNotifications } = require("../../../../controllers/communicationController");
 const { NotificationTypes } = require("../../../../models/Notifications");
 const { getStatusLevels } = require("../../../globalLoyalty/statusLevels/globalStatusLevelsRepository");
+const { netEarnedPointsLast12Months } = require("../../../../commonModules/transactions/earnedPointsWindow");
 
 // ======================================================================
 // ASSIGN STARTER STATUS IF MISSING
@@ -160,23 +161,8 @@ const checkPromotionGlobal = async (userId, session = null) => {
   const last12MonthsDate = new Date(now - 365 * 24 * 60 * 60 * 1000);
 
   // Earned in last 12 months from unified ledger
-  const earned12MonthsAgg = await UnifiedWalletTransactions.aggregate([
-    {
-      $match: {
-        user: new mongoose.Types.ObjectId(userId),
-        walletType: "globalWallet",
-        type: "earn",
-        createdAt: { $gte: last12MonthsDate }
-      }
-    },
-    {
-      $group: { _id: null, total: { $sum: "$points.total" } }
-    }
-  ]).session(session);
-
-  const earned12Months = earned12MonthsAgg.length
-    ? earned12MonthsAgg[0].total
-    : 0;
+  // Net of refunds: a refunded purchase's points never count toward the level.
+  const earned12Months = await netEarnedPointsLast12Months({ userId, walletType: "globalWallet", session });
 
   const wallet = await UserGlobalWallet
     .findOne({ user: userId })
@@ -221,6 +207,7 @@ const checkPromotionGlobal = async (userId, session = null) => {
     {
       $set: {
         "global.level": selected._id,
+        "global.previousLevel": currentLevel._id,
         "global.lastEvaluated": new Date()
       }
     },
@@ -264,27 +251,8 @@ const checkDemotionGlobal = async (userId, session = null) => {
     new Date(now - 365 * 24 * 60 * 60 * 1000);
 
   // Earned points last 12 months
-  const earned12MonthsAgg =
-    await UnifiedWalletTransactions.aggregate([
-      {
-        $match: {
-          user: new mongoose.Types.ObjectId(userId),
-          walletType: "globalWallet",
-          type: "earn",
-          createdAt: { $gte: last12MonthsDate },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: "$points.total" },
-        },
-      },
-    ]).session(session);
-
-  const earned12Months = earned12MonthsAgg.length
-    ? earned12MonthsAgg[0].total
-    : 0;
+  // Net of refunds: a refunded purchase's points never count toward the level.
+  const earned12Months = await netEarnedPointsLast12Months({ userId, walletType: "globalWallet", session });
 
 
   const wallet = await UserGlobalWallet.findOne({

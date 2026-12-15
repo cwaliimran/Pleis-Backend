@@ -85,7 +85,7 @@ async function loadReservation(original) {
 async function p2RateOf(original) {
   const snap = Number(original.rates?.processing);
   if (snap > 0) return snap;
-  const rates = await resolveRates({ module: "RESERVATION" });
+  const rates = await resolveRates({ module: "RESERVATION", companyId: original.companyOrganizer || null });
   return rates.processing;
 }
 
@@ -105,6 +105,8 @@ function assertNotBusy(original) {
 async function previewRefund({ originalEntryId, module, orderId, mode = "full", amountCents, items = [], reasonCode, note, actor, source = "dialog" }) {
   const original = await loadOriginal({ originalEntryId, module, orderId });
   if (!original) refuse("original_not_found", 404);
+  // Paid at the venue: never refunded through Monri; "Mark as refunded" records it (offAppRefund.js).
+  if (original.paymentChannel === "offapp") refuse("paid_outside_pleis");
   assertNotBusy(original);
   const picked = mode === "items" ? await priceItems(original, items) : null;
   const [prior, reservation, processingRate] = await Promise.all([priorOf(original), loadReservation(original), p2RateOf(original)]);
@@ -167,8 +169,9 @@ function publicAmounts(a, penaltyCents = 0) {
   };
 }
 
-async function penaltyRates(original) {
-  const rates = await resolveRates({ module: "RESERVATION" });
+/** Rates of the cancel penalty: the Company's own floor and cap (else Price Management). */
+async function penaltyRates(original, companyId = original.companyOrganizer || null) {
+  const rates = await resolveRates({ module: "RESERVATION", companyId });
   return { ...rates, commission: original.rates?.commission || rates.commission };
 }
 
@@ -191,6 +194,8 @@ async function startRefund(input) {
 
   const original = await loadOriginal(input);
   if (!original) refuse("original_not_found", 404);
+  // Paid at the venue: never refunded through Monri; "Mark as refunded" records it (offAppRefund.js).
+  if (original.paymentChannel === "offapp") refuse("paid_outside_pleis");
   assertNotBusy(original);
   // Items mode: the server prices the picked lines (an amount sent with them is ignored).
   const picked = mode === "items" ? await priceItems(original, input.items) : null;
@@ -606,7 +611,7 @@ async function resolveUnknownRefunds({ limit = 20 } = {}) {
  * inside the free allowance too. PENDING, eligible at once. Once per reservation.
  */
 async function recordReservationCancelPenalty({ reservation, prepaidEntry, actor = {} }) {
-  const rates = await penaltyRates(prepaidEntry || {});
+  const rates = await penaltyRates(prepaidEntry || {}, prepaidEntry?.companyOrganizer || reservation.companyOrganizer || null);
   const prepaid = prepaidEntry ? prepaidEntry.capturedCents ?? prepaidEntry.amountCents : 0;
   const row = reservationPenaltyRow({ prepaidCents: prepaid, rates });
   // No commission configured for reservations (rate 0, floor 0): no penalty row.

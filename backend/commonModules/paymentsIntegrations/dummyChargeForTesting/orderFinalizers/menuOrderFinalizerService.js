@@ -308,6 +308,7 @@ const menuOrderFinalizerService = async ({ menuOrderId, result }) => {
           companyPoints,
           globalPoints,
           menuOrder,
+          source: { domainType: "menuorders", entityId: menuOrder._id },
         });
       } catch (err) {
         console.error("[LOYALTY] Menu side effect failed:", err);

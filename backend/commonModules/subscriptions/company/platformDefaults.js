@@ -23,7 +23,8 @@ const pick = (v, d) => (set(v) ? Number(v) : d);
  * Commission, processing fee, floor and cap fall back exactly like the ledger's
  * rateResolver (stored Price Management value, else PLEIS_* env, else the
  * CONSTANTS default), so the screen always shows the rate that is charged.
- * Env rates are fractions (0.03) or percents (3); amounts in cents.
+ * Env rates are fractions (0.03) or percents (3). The reservation commission,
+ * floor and cap have no env value: Price Management, else the CONSTANTS default.
  */
 function envPercent(name, fallbackPercent) {
   const raw = process.env[name];
@@ -31,20 +32,15 @@ function envPercent(name, fallbackPercent) {
   const n = Number(raw);
   return Math.round((n > 1 ? n : n * 100) * 10000) / 10000;
 }
-function envEuros(name, fallbackEuros) {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "" || !Number.isFinite(Number(raw))) return fallbackEuros;
-  return Number(raw) / 100;
-}
 function ledgerFallbacks() {
   const { LEDGER_RATE_DEFAULTS } = require("../../../config/CONSTANTS");
   return {
     ordering: envPercent("PLEIS_ORDERING_COMMISSION", 0),
     ticketing: envPercent("PLEIS_TICKETING_COMMISSION", 0),
-    reservations: envPercent("PLEIS_RESERVATION_COMMISSION", (LEDGER_RATE_DEFAULTS.reservationCommission || 0) * 100),
+    reservations: (LEDGER_RATE_DEFAULTS.reservationCommission || 0) * 100,
     proc: envPercent("PLEIS_PROCESSING_RATE", (LEDGER_RATE_DEFAULTS.processingRate || 0) * 100),
-    resFloor: envEuros("PLEIS_RESERVATION_FLOOR_CENTS", (LEDGER_RATE_DEFAULTS.reservationFloorCents || 0) / 100),
-    resCap: envEuros("PLEIS_RESERVATION_CAP_CENTS", LEDGER_RATE_DEFAULTS.reservationCapCents == null ? null : LEDGER_RATE_DEFAULTS.reservationCapCents / 100),
+    resFloor: (LEDGER_RATE_DEFAULTS.reservationFloorCents || 0) / 100,
+    resCap: LEDGER_RATE_DEFAULTS.reservationCapCents == null ? null : LEDGER_RATE_DEFAULTS.reservationCapCents / 100,
   };
 }
 

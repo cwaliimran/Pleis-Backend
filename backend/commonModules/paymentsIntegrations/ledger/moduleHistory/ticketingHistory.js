@@ -194,6 +194,8 @@ function buildTicketRows(b, ctx, isSuperAdmin, now = Date.now()) {
 
   const base = {
     bookingId: id,
+    // The ticket order: its ledger row is the transaction the detail opens.
+    orderId: b.order ? String(b.order) : null,
     ticketId: b.ticketBookingId || id,
     billkoItemCode: invoices.find((inv) => inv.kind === "tickets")?.invoiceNumber || null,
     eventId: s.event ? String(s.event) : null,

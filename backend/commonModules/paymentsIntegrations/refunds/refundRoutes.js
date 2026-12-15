@@ -178,6 +178,42 @@ router.post("/chargeback", rl, async (req, res) => {
   }
 });
 
+/**
+ * Refunds outside the app (offAppRefund.js): a row paid at the venue that the
+ * organizer refunded there is marked refunded. Whole amount only; organizer,
+ * manager or superadmin. No Monri call; the commission and the loyalty come back.
+ *
+ * POST /offapp/preview  { originalEntryId }
+ * POST /offapp          { originalEntryId, note, idempotencyKey }
+ */
+router.post("/offapp/preview", rl, async (req, res) => {
+  try {
+    const { actor } = await actorOf(req);
+    const { previewOffAppRefund } = require("./offAppRefund");
+    const data = await previewOffAppRefund({ originalEntryId: req.body?.originalEntryId, actor });
+    return sendResponse({ res, statusCode: 200, translationKey: "success", data });
+  } catch (error) {
+    return fail(res, error);
+  }
+});
+
+router.post("/offapp", rl, async (req, res) => {
+  try {
+    const { actor } = await actorOf(req);
+    const { markOffAppRefunded } = require("./offAppRefund");
+    const idempotencyKey = String(req.body?.idempotencyKey || req.get("Idempotency-Key") || "").slice(0, 200);
+    const attempt = await markOffAppRefunded({
+      originalEntryId: req.body?.originalEntryId,
+      note: String(req.body?.note || "").trim().slice(0, 1000),
+      actor,
+      idempotencyKey,
+    });
+    return sendResponse({ res, statusCode: 201, translationKey: "offapp_refund_recorded", data: { attempt } });
+  } catch (error) {
+    return fail(res, error);
+  }
+});
+
 router.get("/", rl, async (req, res) => {
   try {
     const { scope } = await actorOf(req);

@@ -2,6 +2,7 @@
    File: models/GlobalChallengeOrder.js
 ============================ */
 const mongoose = require("mongoose");
+const { challengeContributionSchema } = require("../../loyalty/challenges/orders/challengeContributionSchema");
 const { customAlphabet } = require("nanoid");
 
 const generateBookingId = customAlphabet(
@@ -95,7 +96,12 @@ const GlobalChallengeOrderSchema = new mongoose.Schema(
       index: true
     },
 
+    // Which purchase added how much progress, so a refund can take it back
+    // (refundLoyaltyReversal.js).
+    contributions: { type: [challengeContributionSchema], default: [] },
 
+    // Completions undone by a refund, with what happened to the reward.
+    reversals: { type: [mongoose.Schema.Types.Mixed], default: [] },
   },
   {
     timestamps: true,
@@ -124,6 +130,9 @@ GlobalChallengeOrderSchema.index(
   { user: 1, status: 1 }
 );
 
+
+// Refund: challenge orders a purchase fed
+GlobalChallengeOrderSchema.index({ "contributions.entityId": 1 }, { sparse: true });
 
 const GlobalChallengesOrders = mongoose.model("GlobalChallengeOrder", GlobalChallengeOrderSchema);
 

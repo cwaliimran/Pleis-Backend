@@ -29,12 +29,19 @@ const collectPurchasedMenuItems = (menuOrder) => {
   return items;
 };
 
+/**
+ * `source` is the purchase that earned the points ({ domainType, entityId }:
+ * menuorders / userreservations / ticketingorders). The promotions and
+ * challenge progress it triggers are recorded against it, so a refund of the
+ * purchase takes them back (refunds/refundLoyaltyReversal.js).
+ */
 const handleLoyaltyEarningConsequences = ({
   userId,
   companyOrganizer,
   companyPoints,
   globalPoints,
-  menuOrder
+  menuOrder,
+  source = null,
 }) => {
 
   // 🔼 Tier Promotion
@@ -69,6 +76,7 @@ const handleLoyaltyEarningConsequences = ({
           userId,
           companyOrganizer,
           menuOrder,
+          source,
         }).catch((err) =>
           console.error("[PROMOTION] Menu item promotion failed:", err)
         );
@@ -78,6 +86,7 @@ const handleLoyaltyEarningConsequences = ({
           companyOrganizer,
           taskType: "buyMenuItem",
           items,
+          source,
         });
       }
 
@@ -87,6 +96,7 @@ const handleLoyaltyEarningConsequences = ({
           companyOrganizer,
           taskType: "earnPoints",
           value: companyPoints.total,
+          source,
         });
       }
 
@@ -95,6 +105,7 @@ const handleLoyaltyEarningConsequences = ({
           userId,
           taskType: "globalEarnPoints",
           value: globalPoints.total,
+          source,
         });
       }
     } catch (err) {

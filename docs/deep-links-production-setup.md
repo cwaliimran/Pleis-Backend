@@ -8,18 +8,25 @@ Spec: Requirement Set v13.8, #59, #82, #83, #84.
 
 ## How it works
 
-Every public link is built by the backend from one base URL:
+Every public link is built by the backend from two base URLs:
 
 ```
 PLEIS_LINK_BASE_URL + path
   q/<token>                                   QR codes and share links
+
+PLEIS_API_LINK_BASE_URL + path                (unset: root of API_BASE_URL)
   api/v1/app/global-referral/share?id=…       global referral
   api/v1/app/loyalty-referral/share?…         loyalty referral
   api/v1/app/open?id=<confirmation>           "open in the app" in emails
 ```
 
+Links under `api/` need a host that serves the backend at its root. In
+production `pleis.app` is the website behind Azure Front Door, which forwards
+only `/q/*` and `/.well-known/*` to the backend and answers 404 for `/api/...`,
+so those links go to `https://api.pleis.app/`.
+
 The one place that builds them is `buildPleisLink()` in
-`backend/config/CONSTANTS.js`. No other code reads the base URL.
+`backend/config/CONSTANTS.js`. No other code reads the base URLs.
 
 When a guest scans a table code with the phone camera:
 

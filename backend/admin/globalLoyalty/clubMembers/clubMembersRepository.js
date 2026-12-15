@@ -191,30 +191,10 @@ const getUserJoinedClubs = async (userId) => {
   );
 };
 
+// Net of refunds: a refunded purchase's points never count toward the level.
 const getEarnedPointsLast12Months = async (userId, session) => {
-  const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
-
-  const rows = await UnifiedWalletTransactions.aggregate(
-    [
-      {
-        $match: {
-          user: new mongoose.Types.ObjectId(userId),
-          walletType: "globalWallet",
-          type: "earn",
-          createdAt: { $gte: oneYearAgo },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: "$points.total" },
-        },
-      },
-    ],
-    { session },
-  );
-
-  return rows.length ? rows[0].total : 0;
+  const { netEarnedPointsLast12Months } = require("../../../commonModules/transactions/earnedPointsWindow");
+  return netEarnedPointsLast12Months({ userId, walletType: "globalWallet", session });
 };
 
 const checkGlobalLoyaltyTierPromotion = async (userId, session = null) => {
@@ -251,6 +231,7 @@ const checkGlobalLoyaltyTierPromotion = async (userId, session = null) => {
     {
       $set: {
         "global.level": promotionTarget._id,
+        "global.previousLevel": currentLevel._id,
         "global.lastEvaluated": new Date(),
       },
     },

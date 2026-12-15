@@ -988,6 +988,7 @@ const awardMenuItemPromotionsForOrder = async ({
   companyOrganizer,
   menuOrder,
   timezone,
+  source = null, // purchase that earned it: a refund of it takes the bonus back
 }) => {
   const purchased = [];
 
@@ -1039,10 +1040,8 @@ const awardMenuItemPromotionsForOrder = async ({
     }
 
     const promoItemIds = new Set(getPromoMenuItemIds(promo.menuItem));
-    const qty = purchased.reduce((sum, item) => {
-      const id = String(item.menuItem?._id || item.menuItem);
-      return promoItemIds.has(id) ? sum + Number(item.quantity || 0) : sum;
-    }, 0);
+    const counted = purchased.filter((item) => promoItemIds.has(String(item.menuItem?._id || item.menuItem)));
+    const qty = counted.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
     if (qty <= 0) continue;
 
     const extra = (Number(promo.extraPoints) || 0) * qty;
@@ -1056,6 +1055,15 @@ const awardMenuItemPromotionsForOrder = async ({
       user: userId,
       status: "redeemed",
       redeemedAt: new Date(),
+      ...(source?.domainType && source?.entityId
+        ? {
+            source: { domainType: source.domainType, entityId: source.entityId },
+            countedItems: counted.map((item) => ({
+              menuItem: item.menuItem?._id || item.menuItem,
+              quantity: Number(item.quantity),
+            })),
+          }
+        : {}),
     });
 
     await createTransactionService(
