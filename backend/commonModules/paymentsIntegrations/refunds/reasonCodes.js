@@ -34,6 +34,9 @@ const REASONS = {
   late_capture: { cause: "pleis", hr: "Naplata nakon otkazivanja", en: "Payment after cancellation" },
   // The card issuer took the money back (dispute); recorded by the superadmin, no Monri call.
   chargeback: { cause: "pleis", hr: "Osporena transakcija (chargeback)", en: "Chargeback" },
+  // Paid at the venue (cash, venue terminal, other) and refunded there by the organizer;
+  // marked in Pleis so the commission and the loyalty come back. No Monri call.
+  refunded_at_venue: { cause: "organizer", hr: "Povrat na lokaciji (izvan aplikacije)", en: "Refunded at the venue (outside the app)" },
 };
 
 const REASON_CODES = Object.keys(REASONS);

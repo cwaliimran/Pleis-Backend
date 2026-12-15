@@ -105,6 +105,8 @@ function assertNotBusy(original) {
 async function previewRefund({ originalEntryId, module, orderId, mode = "full", amountCents, items = [], reasonCode, note, actor, source = "dialog" }) {
   const original = await loadOriginal({ originalEntryId, module, orderId });
   if (!original) refuse("original_not_found", 404);
+  // Paid at the venue: never refunded through Monri; "Mark as refunded" records it (offAppRefund.js).
+  if (original.paymentChannel === "offapp") refuse("paid_outside_pleis");
   assertNotBusy(original);
   const picked = mode === "items" ? await priceItems(original, items) : null;
   const [prior, reservation, processingRate] = await Promise.all([priorOf(original), loadReservation(original), p2RateOf(original)]);
@@ -192,6 +194,8 @@ async function startRefund(input) {
 
   const original = await loadOriginal(input);
   if (!original) refuse("original_not_found", 404);
+  // Paid at the venue: never refunded through Monri; "Mark as refunded" records it (offAppRefund.js).
+  if (original.paymentChannel === "offapp") refuse("paid_outside_pleis");
   assertNotBusy(original);
   // Items mode: the server prices the picked lines (an amount sent with them is ignored).
   const picked = mode === "items" ? await priceItems(original, input.items) : null;

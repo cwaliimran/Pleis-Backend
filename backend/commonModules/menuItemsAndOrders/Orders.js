@@ -144,7 +144,7 @@ const OrdersSchema = new mongoose.Schema(
       },
       // order_rejected_after_capture | late_capture | admin_refund
       reasonCode: { type: String, default: null },
-      channel: { type: String, enum: [null, "monri", "voucher"], default: null },
+      channel: { type: String, enum: [null, "monri", "voucher", "offapp"], default: null },
       amountCents: { type: Number, default: 0 }, // card part sent to Monri
       voucherReleased: { type: Number, default: 0 }, // EUR back on the voucher
       requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

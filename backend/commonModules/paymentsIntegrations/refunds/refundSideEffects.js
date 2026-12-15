@@ -106,7 +106,11 @@ async function recordOrdering(attempt) {
           const released = await releaseOrderVoucher({ order, session });
           voucherReturnedCents = Math.round(Number(released || 0) * 100);
         }
-        const cardTotal = await approvedCardCents(attempt.originalEntryId, session);
+        // Off-app: the organizer gave the money back at the venue; the order shows that amount.
+        const cardTotal =
+          attempt.channel === "offapp"
+            ? Number(attempt.amounts?.guestGetsCents || 0)
+            : await approvedCardCents(attempt.originalEntryId, session);
         Object.assign($set, {
           paymentStatus: "refunded",
           "refund.status": "refunded",
@@ -486,6 +490,11 @@ async function runSideEffects(attemptOrId) {
   await once(attempt, "loyalty", () => reverseLoyalty(attempt, original));
   const ctx = await emailContext(attempt, original, record);
   await once(attempt, "confirmation", () => cancelConfirmation(attempt, ctx));
+  // Off-app refund: Pleis moved no money and issues no document; the guest gets the push only.
+  if (attempt.channel === "offapp") {
+    await once(attempt, "notify", () => notify(attempt));
+    return RefundAttempt.findById(attempt._id).select("sideEffects").lean();
+  }
   // Phase 5: ticket storno / correction, cancel fee invoice, subscription refund invoice.
   const billko = await once(attempt, "billko", () => {
     const { issueRefundDocument } = require("../../fiscalDocuments/jobs/refundDocuments");

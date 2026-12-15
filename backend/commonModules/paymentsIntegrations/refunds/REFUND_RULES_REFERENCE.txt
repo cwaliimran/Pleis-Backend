@@ -300,3 +300,25 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
     Code: confirmation/generator.js NO_CONFIRMATION_MODULES (issuePaymentConfirmation,
     issueCancellationConfirmation); refundSideEffects.js cancelConfirmation;
     fiscalDocuments/jobs/refundDocuments.js ticketDocument.
+
+9.2 Refunds outside the app (decided 15.12.2026): an off-app ORDERING payment (cash, the
+    venue's card terminal, other) can be marked refunded from the transaction history row
+    menu, "Mark as refunded". Whole amount only, once. Allowed: superadmin, and the
+    organizer or manager of the row's organization. Pleis sends no money (no Monri call,
+    no Billko document, no email); the guest gets the money back at the venue.
+    - The original row becomes refunded; one completed reverse row (paymentChannel offapp,
+      reason refunded_at_venue) negates it in full, so the commission comes back.
+    - Not billed yet (no offAppBatchId on the original): the pair stays out of the off-app
+      batch (refund.offAppNetsOriginal = true). Already billed: the reverse row goes into the
+      next off-app batch as a commission credit, so Pleis keeps no commission on it.
+      Generate and confirm both net the credit against the organizer's commission. An
+      organizer whose credits exceed the commission of the period stays out of the batch
+      (at confirm: the rows are released), and the credit waits for the next batch.
+    - The Monri refund path refuses an off-app row up front (paid_outside_pleis).
+    - The order becomes refunded and its loyalty is reversed as in 8.6 and 8.7 (points,
+      promotions, challenges, rewards, level). The guest gets the refund notification.
+    - Not gated by REFUNDS_V19_ENABLED. "Refund via Monri" and "Record chargeback" stay
+      unavailable on off-app rows.
+    Code: refunds/offAppRefund.js (previewOffAppRefund, markOffAppRefunded);
+    refundRoutes.js POST /offapp/preview, POST /offapp; refundSideEffects.js offapp branch;
+    ledger/offAppFiscalizeService.js offAppEligibleQuery and the batch credit.
