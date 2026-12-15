@@ -17,8 +17,7 @@
  *   - On approval: order paymentStatus refunded (statements skip it), the
  *     Monri row refunded, the payment confirmation cancelled (storno, §6.6).
  *
- * Not built yet (spec §6.1 / §6.5): reverse ledger row, 2 % refund cost row,
- * loyalty points reversal.
+ * Not built yet (spec §6.1 / §6.5): reverse ledger row, 2 % refund cost row.
  */
 const mongoose = require("mongoose");
 const MenuOrders = require("@OrdersModel");
@@ -367,6 +366,20 @@ async function refundPaidMenuOrder({ orderId, reasonCode, requestedBy = null, sk
   );
   if (refunded) {
     await issueStorno(refunded);
+    // Whole order refunded: its points, promotion bonuses, challenge progress and
+    // the rewards it completed come back. Safe to run again; never blocks the refund.
+    try {
+      const { reverseLoyaltyForPurchase } = require("../paymentsIntegrations/refunds/refundLoyaltyReversal");
+      const loyalty = await reverseLoyaltyForPurchase({
+        source: { domainType: "menuorders", entityId: refunded._id },
+        share: 1,
+        closes: true,
+        label: String(refunded.orderNumber || refunded._id),
+      });
+      console.log(`[order-refund] loyalty ${orderNumber}:`, JSON.stringify(loyalty));
+    } catch (err) {
+      console.error(`[order-refund] loyalty ${orderNumber}:`, err.message);
+    }
     emitRefundUpdate(refunded);
     // Guest notice: push + Notification Center entry ("Order Refunded").
     try {

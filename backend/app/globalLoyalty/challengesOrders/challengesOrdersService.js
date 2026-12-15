@@ -200,10 +200,13 @@ const issueGlobalChallengeReward = async ({
   }
 
   if (rewardType === "customReward") {
+    // A reward taken back by a refund (revokedAt) does not count: the challenge
+    // was completed again.
     const existing = await GlobalRewardsOrders.findOne({
       user: userId,
       sourceType: "globalchallengeorders",
       sourceId: order._id,
+      revokedAt: null,
     }).session(session);
 
     if (!existing) {
@@ -239,12 +242,32 @@ const issueGlobalChallengeReward = async ({
   return { ticketOrderId: null, ticketStatus: null };
 };
 
+/**
+ * One purchase's share of a cycle's progress, so a refund of the purchase can
+ * take it back (refunds/refundLoyaltyReversal.js). Nothing without a source.
+ */
+const contributionPush = (source, applied) =>
+  source?.domainType && source?.entityId && applied > 0
+    ? {
+        $push: {
+          contributions: {
+            domainType: source.domainType,
+            entityId: new mongoose.Types.ObjectId(String(source.entityId)),
+            value: applied,
+            reversed: 0,
+            at: new Date(),
+          },
+        },
+      }
+    : {};
+
 const resolveGlobalChallengeByTaskTypeService = async ({
   userId,
   taskType,
   value = 1,
   timezone = "UTC",
   req = null,
+  source = null, // purchase behind the progress ({ domainType, entityId }), for refunds
 }) => {
 console.log("resolveGlobalChallengeByTaskTypeService", userId, taskType, value, timezone, req);
   const session = await mongoose.startSession();
@@ -387,12 +410,15 @@ console.log("resolveGlobalChallengeByTaskTypeService", userId, taskType, value, 
                 status: { $ne: "completed" } // idempotent
               },
               update: {
-                status: "completed",
-                rewardClaimed: true,
-                rewardClaimedAt: new Date(),
-                rewardTicketOrder: ticketOrderId,
-                ticketStatus,
-                "progress.current": target
+                $set: {
+                  status: "completed",
+                  rewardClaimed: true,
+                  rewardClaimedAt: new Date(),
+                  rewardTicketOrder: ticketOrderId,
+                  ticketStatus,
+                  "progress.current": target
+                },
+                ...contributionPush(source, applied),
               }
             }
           });
@@ -421,8 +447,11 @@ console.log("resolveGlobalChallengeByTaskTypeService", userId, taskType, value, 
           updateOne: {
             filter: { _id: order._id },
             update: {
-              "progress.current": newCurrent,
-              status: "in-progress"
+              $set: {
+                "progress.current": newCurrent,
+                status: "in-progress"
+              },
+              ...contributionPush(source, applied),
             }
           }
         });

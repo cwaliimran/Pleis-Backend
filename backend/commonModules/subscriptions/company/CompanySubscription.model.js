@@ -4,7 +4,8 @@
  *
  * px / comm / svc / allow are the override layer: empty (null) inherits the
  * platform default of Price Management, a set value replaces it for this Company.
- * Percent values are percents (5 = 5 %), amounts are euros.
+ * Percent values are percents (5 = 5 %), amounts are euros. comm.resFloor and
+ * comm.resCap are the reservation commission floor and cap in euros (0 cap = no cap).
  *
  * The organizer user's activeSubscription is kept in step (modules, orgs, status)
  * while module gating still reads it.
@@ -42,7 +43,7 @@ const companySubscriptionSchema = new mongoose.Schema(
     remindersSent: { type: [Number], default: [] }, // grace days 1, 5, 9 of the open period
 
     px: { _id: false, ordering: num, reservations: num, loyalty: num, billing: num },
-    comm: { _id: false, ordering: num, ticketing: num, reservations: num, proc: num },
+    comm: { _id: false, ordering: num, ticketing: num, reservations: num, proc: num, resFloor: num, resCap: num },
     svc: { _id: false, rate: num, fix: num, vat: num },
     allow: { _id: false, res: num, ord: num },
     lowered: {

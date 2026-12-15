@@ -376,6 +376,7 @@ const ticketingOrderFinalizerService = async ({ orderId, result }) => {
           companyPoints,
           globalPoints,
           menuOrder,
+          source: { domainType: "ticketingorders", entityId: order._id },
         });
       } catch (err) {
         console.error("[LOYALTY] Side effect failed:", err);

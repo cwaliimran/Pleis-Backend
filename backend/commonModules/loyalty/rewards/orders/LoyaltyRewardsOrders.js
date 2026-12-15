@@ -55,6 +55,11 @@ const rewardsOrderSchema = new mongoose.Schema(
             ref: "User",
             default: null,
         },
+
+        // Taken back because the purchase that completed the challenge was refunded
+        // (status goes to expired; refundLoyaltyReversal.js).
+        revokedAt: { type: Date, default: null },
+        revokedReason: { type: String, default: null },
     },
     { timestamps: true }
 );

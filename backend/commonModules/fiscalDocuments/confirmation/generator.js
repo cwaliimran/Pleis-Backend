@@ -93,7 +93,16 @@ function buildEmailItemRows(items) {
     .join("");
 }
 
+/**
+ * Tickets carry no payment confirmation and no cancellation confirmation (Q&A-4 #4,
+ * client 11.12 and 15.12.2026): their documents are the two Billko invoices, service
+ * fee (Pleis key) and tickets (organizer key), and a refund stornos the ticket
+ * invoice with the organizer key (refundDocuments.js).
+ */
+const NO_CONFIRMATION_MODULES = new Set(["TICKETING"]);
+
 async function issuePaymentConfirmation(input) {
+  if (NO_CONFIRMATION_MODULES.has(input?.module)) return null;
   const existing = await PaymentConfirmation.findOne({
     orderId: input.orderId,
     module: input.module,
@@ -168,6 +177,8 @@ async function issuePaymentConfirmation(input) {
  */
 async function issueCancellationConfirmation(original, input = {}) {
   if (!original?._id) throw new Error("original_confirmation_required");
+  // A ticket confirmation issued before 11.12.2026 is never cancelled by a confirmation.
+  if (NO_CONFIRMATION_MODULES.has(original.module)) return null;
   const reverseEntryId = input.reverseEntryId || null;
   const closes = input.closes !== false;
   const existingCancel = await PaymentConfirmation.findOne({

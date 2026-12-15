@@ -43,7 +43,7 @@ async function reservationCancelPreview({ reservation, actorId = null, via = "ad
   if (!enabled() || reservation.status !== "confirmed") return { applies: false };
   const prepaid = await prepaidEntryOf(reservation);
   if (!prepaid) {
-    const rates = await resolveRates({ module: "RESERVATION" });
+    const rates = await resolveRates({ module: "RESERVATION", companyId: reservation.companyOrganizer || null });
     const penaltyCents = reservationPenaltyCents({ prepaidCents: 0, rates });
     return { applies: true, paid: false, guestGetsCents: 0, processingFeesCents: 0, penaltyCents, organizerCostCents: penaltyCents, refused: null };
   }

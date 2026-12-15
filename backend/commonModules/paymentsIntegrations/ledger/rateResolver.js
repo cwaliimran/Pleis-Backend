@@ -6,7 +6,10 @@
  * Resolution order (v17 commission_rate_snapshot):
  *   1. the Company's own override               — phase 3 (CompanySubscription)
  *   2. the platform default in Price Management (SubscriptionSettings.commissions)
- *   3. environment defaults (local / tests)
+ *   3. environment defaults (local / tests) — ordering, ticketing and processing only
+ *   4. CONSTANTS LEDGER_RATE_DEFAULTS
+ * The reservation commission, floor and cap have no .env value: they come from the
+ * Company's subscription, else Price Management, else the code default (0, 0, no cap).
  * The gateway rate is global: the latest psp_rate row valid at the capture time.
  */
 const { normalizeRate } = require("./feeModel");
@@ -38,10 +41,10 @@ function envDefaults() {
   return {
     orderingCommission: envRate("PLEIS_ORDERING_COMMISSION", 0),
     ticketingCommission: envRate("PLEIS_TICKETING_COMMISSION", 0),
-    reservationCommission: envRate("PLEIS_RESERVATION_COMMISSION", LEDGER_RATE_DEFAULTS.reservationCommission),
+    reservationCommission: LEDGER_RATE_DEFAULTS.reservationCommission,
     processingFee: envRate("PLEIS_PROCESSING_RATE", DEFAULT_PROCESSING_RATE),
-    reservationFloorCents: envRate("PLEIS_RESERVATION_FLOOR_CENTS", LEDGER_RATE_DEFAULTS.reservationFloorCents),
-    reservationCapCents: envRate("PLEIS_RESERVATION_CAP_CENTS", LEDGER_RATE_DEFAULTS.reservationCapCents),
+    reservationFloorCents: LEDGER_RATE_DEFAULTS.reservationFloorCents,
+    reservationCapCents: LEDGER_RATE_DEFAULTS.reservationCapCents,
   };
 }
 
@@ -76,7 +79,7 @@ async function loadGatewayRate(at = new Date(), provider = "monri") {
  * @returns {Promise<{commission:number, processing:number, gateway:number,
  *           floorCents:number|null, capCents:number|null, source:string, pspRateId:any}>}
  */
-/** The Company's own rates (CompanySubscription comm / allow), percent values; null when none. */
+/** The Company's own rates (CompanySubscription comm): percents, floor / cap in euros; null when none. */
 async function loadCompanyOverrides(companyId) {
   if (!companyId) return null;
   try {
@@ -102,12 +105,16 @@ async function resolveRates({ module, at = new Date(), provider = "monri", platf
       ? normalizeRate(pick("processingFee", env.processingFee))
       : 0;
 
+  // Floor and cap (euros stored, cents here): the Company's own, else Price Management.
+  // A cap of 0 means no cap (feeModel.reservationCommissionCents).
   const isReservation = module === "RESERVATION";
+  const companyFloorCents = isReservation ? euroToCents(company?.comm?.resFloor) : null;
+  const companyCapCents = isReservation ? euroToCents(company?.comm?.resCap) : null;
   const floorCents = isReservation
-    ? euroToCents(settings?.reservationCommissionFloor) ?? env.reservationFloorCents ?? 0
+    ? companyFloorCents ?? euroToCents(settings?.reservationCommissionFloor) ?? env.reservationFloorCents ?? 0
     : null;
   const capCents = isReservation
-    ? euroToCents(settings?.reservationCommissionCap) ?? env.reservationCapCents ?? null
+    ? companyCapCents ?? euroToCents(settings?.reservationCommissionCap) ?? env.reservationCapCents ?? null
     : null;
 
   // 1. The Company's own override (Subscription spec v3.5 §2): percent → fraction, 0 = not charged.
@@ -123,7 +130,12 @@ async function resolveRates({ module, at = new Date(), provider = "monri", platf
     gateway: normalizeRate(gw.rate),
     floorCents,
     capCents,
-    source: companyCommission != null || companyProcessing != null ? "company_override" : settings ? "price_management" : "platform_default",
+    source:
+      companyCommission != null || companyProcessing != null || companyFloorCents != null || companyCapCents != null
+        ? "company_override"
+        : settings
+          ? "price_management"
+          : "platform_default",
     pspRateId: gw.id || null,
   };
 }

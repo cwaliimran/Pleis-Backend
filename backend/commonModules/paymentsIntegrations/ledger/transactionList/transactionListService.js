@@ -352,11 +352,17 @@ async function buildMatch(scope, query = {}) {
     and.push({ [basisField]: range });
   }
 
-  // Search (#4): transaction id, order reference, invoice number, confirmation
-  // number, refund number, customer name / email.
+  // Search (#4): transaction id, order reference, reservation id (RSV-…),
+  // ticket id (TBK-…), invoice number, confirmation number, refund number,
+  // customer name / email.
   const terms = [query.keyword, query.search, query.transactionId, query.customer, query.email]
     .map((v) => String(v || "").trim())
     .filter(Boolean);
+  const MenuOrders = require("@OrdersModel");
+  const { UserReservations } = require("@UserReservationsModel");
+  const { TicketingBookings } = require("@TicketingBookingsModel");
+  const PaymentConfirmation = require("../../../fiscalDocuments/models/PaymentConfirmation.model");
+  const BillkoInvoice = require("../../../fiscalDocuments/models/BillkoInvoice.model");
   for (const keyword of terms) {
     const rx = new RegExp(escapeRegex(keyword), "i");
     const or = [
@@ -368,11 +374,12 @@ async function buildMatch(scope, query = {}) {
     if (ObjectId.isValid(keyword)) {
       or.push({ orderId: new ObjectId(keyword) }, { _id: new ObjectId(keyword) });
     }
-    const MenuOrders = require("@OrdersModel");
-    const PaymentConfirmation = require("../../../fiscalDocuments/models/PaymentConfirmation.model");
-    const BillkoInvoice = require("../../../fiscalDocuments/models/BillkoInvoice.model");
-    const [orders, users, confs, invs] = await Promise.all([
+    const [orders, reservations, tickets, users, confs, invs] = await Promise.all([
       MenuOrders.find({ orderNumber: rx }).select("_id").limit(200).lean(),
+      // The ID the Reservations page shows (bookingId); the ledger row holds the reservation id.
+      UserReservations.find({ bookingId: rx }).select("_id").limit(200).lean(),
+      // The ID the Ticketing page shows (ticketBookingId); the ledger row holds the ticket order id.
+      TicketingBookings.find({ ticketBookingId: rx }).select("order").limit(200).lean(),
       mongoose
         .model("User")
         .find({ $or: [{ email: rx }, { firstName: rx }, { lastName: rx }, { username: rx }] })
@@ -382,7 +389,13 @@ async function buildMatch(scope, query = {}) {
       PaymentConfirmation.find({ confirmationNumber: rx }).select("orderId").limit(200).lean(),
       BillkoInvoice.find({ invoiceNumber: rx }).select("orderId").limit(200).lean(),
     ]);
-    const orderIds = [...orders.map((o) => o._id), ...confs.map((c) => c.orderId), ...invs.map((i) => i.orderId)].filter(Boolean);
+    const orderIds = [
+      ...orders.map((o) => o._id),
+      ...reservations.map((r) => r._id),
+      ...tickets.map((t) => t.order),
+      ...confs.map((c) => c.orderId),
+      ...invs.map((i) => i.orderId),
+    ].filter(Boolean);
     if (orderIds.length) or.push({ orderId: { $in: orderIds } });
     if (users.length) or.push({ user: { $in: users.map((u) => u._id) } });
     and.push({ $or: or });
@@ -510,8 +523,9 @@ async function loadContexts(entries) {
 async function splitOf(entry, ratesCache) {
   const stored = storedSplit(entry);
   if (stored) return stored;
-  const key = entry.module;
-  if (!ratesCache.has(key)) ratesCache.set(key, await resolveRates({ module: key }));
+  // Per module and Company: a Company may have its own rates.
+  const key = `${entry.module}:${entry.companyOrganizer || ""}`;
+  if (!ratesCache.has(key)) ratesCache.set(key, await resolveRates({ module: entry.module, companyId: entry.companyOrganizer || null }));
   const rates = ratesCache.get(key);
   const amount = Math.round(Number(entry.amountCents) || 0);
   const tip = Math.round(Number(entry.tipAmountCents) || 0);

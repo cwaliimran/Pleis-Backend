@@ -98,8 +98,10 @@ admin.put("/price-management", rl, async (req, res) => {
       if (b.comm.reservations !== undefined) $set["commissions.reservationCommission"] = n(b.comm.reservations);
       if (b.comm.proc !== undefined) $set["commissions.processingFee"] = n(b.comm.proc);
     }
-    if (b.resFloor !== undefined) $set["commissions.reservationCommissionFloor"] = n(b.resFloor);
-    if (b.resCap !== undefined) $set["commissions.reservationCommissionCap"] = n(b.resCap);
+    // Default floor & cap of every Company (each can override them in its subscription).
+    // Empty clears the value: no floor, no cap.
+    if (b.resFloor !== undefined) $set["commissions.reservationCommissionFloor"] = n(b.resFloor) ?? null;
+    if (b.resCap !== undefined) $set["commissions.reservationCommissionCap"] = n(b.resCap) ?? null;
     if (b.allow) $set.freeAllowance = { reservations: n(b.allow.res), orders: n(b.allow.ord) };
     if (b.bundle) $set.bundleDiscounts = { twoModules: n(b.bundle[2]) ?? 0, threeModules: n(b.bundle[3]) ?? 0 };
     if (Array.isArray(b.multiOrg) && b.multiOrg.length === 6) {

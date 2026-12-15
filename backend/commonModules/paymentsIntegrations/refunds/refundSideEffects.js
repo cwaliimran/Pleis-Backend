@@ -250,85 +250,53 @@ async function recordTicketing(attempt) {
 /* ------------------------------------------------------------ loyalty */
 
 /**
- * Points earned on the refunded part come back off the wallets (decided
- * 2026-12-07: proportional to C / captured; the closing refund takes the rest).
- * Points the guest has already spent cannot go below zero: what could not be
- * reversed is recorded as `short` for operations.
+ * Everything loyalty gave for the refunded part comes back: points, menu item
+ * promotion bonuses, challenge progress and the rewards of challenges it
+ * completed (refundLoyaltyReversal.js). Points in proportion to C / captured;
+ * menu item challenges and bonuses follow the menu items an items refund
+ * returns. The closing refund takes the rest.
  */
 async function reverseLoyalty(attempt, original) {
   const domainType = LOYALTY_DOMAIN[original.module];
   if (!domainType || !original.user) return { skipped: "no_loyalty_domain" };
-  const { UnifiedWalletTransactions } = require("@UnifiedWalletTransactionsModel");
-  const earned = await UnifiedWalletTransactions.aggregate([
-    { $match: { entityId: new mongoose.Types.ObjectId(String(original.orderId)), domainType, type: "earn" } },
-    { $group: { _id: "$walletType", total: { $sum: "$points.total" }, companyOrganizer: { $first: "$companyOrganizer" }, organization: { $first: "$organization" } } },
-  ]);
-  if (!earned.length) return { skipped: "nothing_earned" };
-
-  const earlier = await RefundAttempt.find({
-    originalEntryId: original._id,
-    status: "approved",
-    _id: { $ne: attempt._id },
-  })
-    .select("sideEffects.loyalty")
-    .lean();
-  const already = (wallet) => earlier.reduce((n, e) => n + Number(e.sideEffects?.loyalty?.[wallet]?.reversed || 0), 0);
-
   const captured = Number(original.capturedCents ?? original.amountCents ?? 0);
-  const share = captured > 0 ? Number(attempt.amounts?.baseCents || 0) / captured : 1;
-  const { createTransactionService } = require("../../../app/userWalletService/transactions/services/unifiedTransactionsService");
-  const result = {};
-
-  for (const row of earned) {
-    const wallet = row._id; // companyLoyalty | globalWallet
-    const left = Math.max(0, Number(row.total || 0) - already(wallet));
-    const target = attempt.amounts?.closes ? left : Math.min(left, Math.round(Number(row.total || 0) * share));
-    if (target <= 0) {
-      result[wallet] = { reversed: 0 };
-      continue;
-    }
-    const points = { base: -target, multiplier: 1, total: -target };
-    const trx = await createTransactionService({
-      user: original.user,
-      companyOrganizer: row.companyOrganizer || original.companyOrganizer,
-      organization: row.organization || original.organization,
-      type: "adjustment",
-      domainType,
-      entityId: original.orderId,
-      allowNegative: false,
-      description: `Refund ${attempt.refundNumber}`,
-      ...(wallet === "companyLoyalty" ? { companyPoints: points } : { globalPoints: points }),
-    }).catch((err) => ({ success: false, message: err.message }));
-    result[wallet] = trx?.success && trx.data?.length
-      ? { reversed: target }
-      : { reversed: 0, short: target, message: trx?.message || "not_reversed" };
-    if (result[wallet].reversed > 0) {
-      // The points were never earned (Q&A-5 app #5): lifetime points, which set the
-      // member's level and show as points earned, come down too. Never below zero.
-      await lowerLifetimePoints({
-        wallet,
-        userId: original.user,
-        companyOrganizer: row.companyOrganizer || original.companyOrganizer,
-        points: target,
-      }).catch((err) => console.error("[refund-loyalty] lifetime", err.message));
-    }
-  }
-  return result;
+  const { reverseLoyaltyForPurchase } = require("./refundLoyaltyReversal");
+  return reverseLoyaltyForPurchase({
+    source: { domainType, entityId: original.orderId },
+    share: captured > 0 ? Number(attempt.amounts?.baseCents || 0) / captured : 1,
+    closes: Boolean(attempt.amounts?.closes),
+    items: await refundedMenuItems(attempt),
+    label: attempt.refundNumber || "",
+  });
 }
 
-async function lowerLifetimePoints({ wallet, userId, companyOrganizer, points }) {
-  const lowered = (field) => ({ $max: [0, { $subtract: [{ $ifNull: [field, 0] }, points] }] });
-  if (wallet === "companyLoyalty") {
-    await mongoose.model("ClubMembers").updateOne(
-      { user: userId, companyOrganizer },
-      [{ $set: { lifetimePoints: lowered("$lifetimePoints") } }],
-    );
-  } else {
-    await mongoose.model("UserGlobalWallet").updateOne(
-      { user: userId },
-      [{ $set: { "global.lifetimePoints": lowered("$global.lifetimePoints") } }],
-    );
+/**
+ * Menu item id → quantity an items refund of a menu order returns (combo lines
+ * count their items). null when the refund returns no menu items (amount mode,
+ * other modules): item-based loyalty then stays until the closing refund.
+ */
+async function refundedMenuItems(attempt) {
+  if (attempt.module !== "ORDERING" || attempt.mode !== "items" || !attempt.items?.length) return null;
+  const MenuOrders = require("../../menuItemsAndOrders/Orders");
+  const order = await MenuOrders.findById(attempt.orderId).select("items._id items.menuItem combos._id combos.items").lean();
+  if (!order) return null;
+  const items = {};
+  const add = (menuItem, qty) => {
+    if (!menuItem || !(qty > 0)) return;
+    const key = String(menuItem?._id || menuItem);
+    items[key] = (items[key] || 0) + qty;
+  };
+  for (const line of attempt.items) {
+    const qty = Number(line.quantity || 0);
+    const item = (order.items || []).find((i) => String(i._id) === String(line.lineId));
+    if (item) {
+      add(item.menuItem, qty);
+      continue;
+    }
+    const combo = (order.combos || []).find((c) => String(c._id) === String(line.lineId));
+    for (const ci of combo?.items || []) add(ci.menuItem, Number(ci.quantity || 0) * qty);
   }
+  return items;
 }
 
 /* ------------------------------------------------------- confirmation */
@@ -341,6 +309,10 @@ async function lowerLifetimePoints({ wallet, userId, companyOrganizer, points })
  * Ticketing has no payment confirmation: its storno is a Billko document (phase 5).
  */
 async function cancelConfirmation(attempt, ctx) {
+  // Tickets: the refund document is the Billko storno / correction of the ticket
+  // invoice (organizer key), never a cancellation confirmation, even for an order
+  // that still has a confirmation from before 11.12.2026.
+  if (attempt.module === "TICKETING") return { skipped: "ticketing_no_confirmation" };
   const PaymentConfirmation = require("../../fiscalDocuments/models/PaymentConfirmation.model");
   const { issueCancellationConfirmation } = require("../../fiscalDocuments/confirmation/generator");
   const { markEntryDocumentStatus } = require("../../fiscalDocuments/documentStatus");

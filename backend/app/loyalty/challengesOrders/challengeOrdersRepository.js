@@ -31,8 +31,29 @@ const startOrGetChallengeOrder = async ({ userId, challenge }) => {
 
 
 
-// Increment progress
-const incrementChallengeProgress = async ({ userId, challengeId, value }) => {
+/**
+ * One purchase's share of the progress, kept on the order so a refund of the
+ * purchase can take it back (refunds/refundLoyaltyReversal.js).
+ * `source` = { domainType, entityId }; nothing is recorded without one.
+ */
+const contributionOf = (source, value, { raw = null, ref = null } = {}) =>
+  source?.domainType && source?.entityId && value > 0
+    ? {
+        domainType: source.domainType,
+        entityId: new mongoose.Types.ObjectId(String(source.entityId)),
+        value,
+        reversed: 0,
+        ...(raw != null ? { raw, rawReversed: 0 } : {}),
+        ...(ref ? { ref: new mongoose.Types.ObjectId(String(ref)) } : {}),
+        at: new Date(),
+      }
+    : null;
+
+// Increment progress (capped at the target); the applied part is recorded against `source`,
+// with what the purchase brought (`raw`) and, for buyMenuItem, the menu item counted (`ref`).
+const incrementChallengeProgress = async ({ userId, challengeId, value, source = null, ref = null }) => {
+  const next = { $min: [{ $add: ["$progress.current", value] }, "$progress.target"] };
+  const contribution = contributionOf(source, 1, { raw: Number(value), ref });
   return LoyaltyChallengesOrders.findOneAndUpdate(
     {
       user: userId,
@@ -42,12 +63,28 @@ const incrementChallengeProgress = async ({ userId, challengeId, value }) => {
     [
       {
         $set: {
-          "progress.current": {
-            $min: [
-              { $add: ["$progress.current", value] },
-              "$progress.target"
-            ]
-          }
+          "progress.current": next,
+          ...(contribution
+            ? {
+                contributions: {
+                  $let: {
+                    vars: { applied: { $subtract: [next, "$progress.current"] } },
+                    in: {
+                      $cond: [
+                        { $gt: ["$$applied", 0] },
+                        {
+                          $concatArrays: [
+                            { $ifNull: ["$contributions", []] },
+                            [{ $mergeObjects: [{ $literal: contribution }, { value: "$$applied" }] }],
+                          ],
+                        },
+                        { $ifNull: ["$contributions", []] },
+                      ],
+                    },
+                  },
+                },
+              }
+            : {}),
         }
       }
     ],
@@ -57,7 +94,8 @@ const incrementChallengeProgress = async ({ userId, challengeId, value }) => {
 
 const incrementChallengeProgressWithOverflow = async ({
   orderId,
-  value
+  value,
+  source = null,
 }) => {
   const order = await LoyaltyChallengesOrders.findById(orderId);
 
@@ -69,6 +107,8 @@ const incrementChallengeProgressWithOverflow = async ({
   const applied = Math.min(value, remainingCapacity);
 
   order.progress.current += applied;
+  const contribution = contributionOf(source, applied);
+  if (contribution) order.contributions.push(contribution);
   await order.save();
 
   return {
