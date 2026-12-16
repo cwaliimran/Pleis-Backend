@@ -125,7 +125,15 @@ async function documentStatusOf(entry) {
     let fields;
     try {
       const ctx = await loadCaptureContext(m, e.orderId);
-      fields = await computePurchaseFields(e, { ctx, platform, gateway, rateSource: "backfill" });
+      // A reservation prepayment keeps the rule it was written under: commission on the
+      // row (16.12.2026) only when it already had it, else its commission row at check-in.
+      fields = await computePurchaseFields(e, {
+        ctx,
+        platform,
+        gateway,
+        rateSource: "backfill",
+        commissionOnPurchase: e.commissionOnPurchase === true,
+      });
     } catch (err) {
       problems.push({ id: String(e._id), module: m, error: err.message });
       continue;

@@ -92,6 +92,136 @@ const EXCLUSION_LABEL = {
   FREE_RESERVATION: "Free reservation",
 };
 
+/* ---------------------------------------------------- reservation display */
+
+/**
+ * Reservations like ordering and ticketing (client 16.12.2026).
+ *
+ * In the ledger: a prepayment written from 16.12.2026 carries its commission on
+ * its own row (commissionOnPurchase) and a refund gives it back on its reverse
+ * row; nothing is written later. The organizer's cancel penalty stays its own
+ * row (reservation_cancel_penalty, invoiced as FEE-RES-CANCEL).
+ *
+ * In the transaction history the same is SHOWN for every reservation:
+ *   payment row   commission C: organizer net − C, Pleis net + C (100 paid,
+ *                 1.5 processing, 1 Monri, 6 %: Pleis 6.5, organizer 92.5)
+ *   refund row    gives it back: commission − C, organizer net + C, Pleis net − C;
+ *                 the organizer's cancel refund also carries the cancel penalty P
+ *                 (organizer net − P, Pleis net + P)
+ * A prepayment written before 16.12.2026 stores commission 0 and gets its own
+ * commission row at check-in or no-show: for it C is folded in for display, C =
+ * that row's amount, else what it would charge, min(max(rate × prepaid, floor),
+ * cap), with the payment's own rate (the 3 × C penalty base).
+ *
+ * The folded rows (a paid reservation's commission rows and their reverse, its
+ * penalty row) are left out of the list, the tiles and the CSV, so nothing counts
+ * twice. A free reservation's rows stay. Over a reservation the rows shown add up
+ * to the ledger to the cent.
+ */
+const RES_PURCHASE = "reservation_purchase";
+const RES_REFUND = "reservation_refund";
+const RES_FOLDED_TYPES = ["reservation_commission", "reservation_cancel_penalty"];
+
+/** Match clause that leaves the folded rows out (unless a type filter asks for them). */
+function foldedReservationRowsClause(types = []) {
+  if (types.some((t) => RES_FOLDED_TYPES.includes(t))) return null;
+  // Linked to a prepayment (or to a linked commission row): folded. A free
+  // reservation's commission or penalty row has no link and stays.
+  return { $nor: RES_FOLDED_TYPES.map((t) => ({ transactionType: t, module: "RESERVATION", linkedEntryId: { $ne: null } })) };
+}
+
+const resTypeOf = (entry) => entry.transactionType || (entry.module === "RESERVATION" ? RES_PURCHASE : null);
+
+/**
+ * What each reservation shows, per reservation id:
+ *   foldCents           commission folded into the payment / returning refund (older prepayments only)
+ *   commissionRefundId  the refund row that gives it back
+ *   rate, floorCents, capCents
+ *   penaltyCents, penaltyOnId  the cancel penalty and the row it is shown on
+ */
+async function reservationDisplayOf(orderIds) {
+  const ids = [...new Set(orderIds.filter(Boolean).map(String))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const rows = await PaymentLedgerEntry.find({
+    orderId: { $in: ids.map((v) => new ObjectId(v)) },
+    module: "RESERVATION",
+  })
+    .select("orderId transactionType entryKey linkedEntryId status capturedCents amountCents commissionCents commissionOnPurchase rates companyOrganizer refund")
+    .sort({ _id: 1 })
+    .lean();
+  const byOrder = new Map();
+  for (const r of rows) {
+    const k = String(r.orderId);
+    if (!byOrder.has(k)) byOrder.set(k, []);
+    byOrder.get(k).push(r);
+  }
+  const ratesCache = new Map();
+  for (const [orderId, list] of byOrder) {
+    const purchase = list.find((r) => resTypeOf(r) === RES_PURCHASE);
+    if (!purchase) continue;
+    // One refund gives the commission back: the completed one, else the one still running.
+    // Only declined refunds: the reservation stands and keeps its commission.
+    const refunds = list.filter((r) => resTypeOf(r) === RES_REFUND);
+    const done = refunds.filter((r) => r.status === "completed");
+    const returning = done[0] || refunds.filter((r) => r.status !== "failed").pop() || null;
+
+    let rates = purchase.rates || {};
+    let fold = 0;
+    // Older prepayment (commission 0 on the row): fold its commission in for display.
+    if (!purchase.commissionOnPurchase && !intCents(purchase.commissionCents)) {
+      const written = list.find((r) => r.entryKey === `res_commission:${orderId}`);
+      const prepaid = Math.max(0, intCents(purchase.capturedCents ?? purchase.amountCents));
+      if (written) {
+        rates = written.rates || rates;
+        fold = intCents(written.commissionCents);
+      } else if (prepaid > 0) {
+        const company = String(purchase.companyOrganizer || "");
+        if (!ratesCache.has(company)) {
+          ratesCache.set(company, await resolveRates({ module: "RESERVATION", companyId: purchase.companyOrganizer || null }));
+        }
+        const current = ratesCache.get(company);
+        rates = { ...current, commission: purchase.rates?.commission || current.commission };
+        fold = feeModel.reservationCommissionCents({ prepaidCents: prepaid, rates });
+      }
+      // A commission row netted out without a refund (e.g. a chargeback): nothing was charged.
+      if (!returning && list.some((r) => r.entryKey === `res_commission_rev:${orderId}`)) fold = 0;
+    }
+    // The organizer's cancel penalty sits on its refund, else (no refund approved) on the payment.
+    const penalty = list
+      .filter((r) => r.transactionType === "reservation_cancel_penalty" && r.linkedEntryId)
+      .reduce((n, r) => n + intCents(r.commissionCents), 0);
+    const penaltyOn =
+      done.find((r) => r.refund?.reasonCode === "reservation_cancelled_by_organizer") ||
+      done.find((r) => r.refund?.causedBy === "organizer") ||
+      purchase;
+    out.set(orderId, {
+      foldCents: Math.max(0, fold),
+      commissionRefundId: returning ? String(returning._id) : null,
+      rate: rates.commission ?? null,
+      floorCents: rates.floorCents ?? null,
+      capCents: rates.capCents ?? null,
+      penaltyCents: penalty,
+      penaltyOnId: String(penaltyOn._id),
+    });
+  }
+  return out;
+}
+
+/** Cents a reservation row shows on top of what it stores (see above); null when nothing changes. */
+function reservationDeltaOf(entry, info) {
+  if (!info || entry.module !== "RESERVATION") return null;
+  const type = resTypeOf(entry);
+  if (type !== RES_PURCHASE && type !== RES_REFUND) return null;
+  const id = String(entry._id);
+  let C = 0;
+  if (type === RES_PURCHASE) C = info.foldCents;
+  else if (info.commissionRefundId === id) C = -info.foldCents;
+  const P = info.penaltyOnId === id ? info.penaltyCents : 0;
+  if (!C && !P) return null;
+  return { commission: C, organizer: -C - P, pleis: C + P, penalty: P };
+}
+
 const centsToEuro = (cents) => (cents == null ? null : Math.round(Number(cents) || 0) / 100);
 const ratePct = (rate) => (rate == null ? null : Math.round(Number(rate) * 1000000) / 10000);
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -212,6 +342,9 @@ async function buildMatch(scope, query = {}) {
       ],
     });
   }
+  // A paid reservation's commission and penalty rows are shown inside its payment and refund rows.
+  const folded = foldedReservationRowsClause(types);
+  if (folded) and.push(folded);
 
   const statuses = toList(query.status);
   if (statuses.length) {
@@ -535,7 +668,8 @@ async function splitOf(entry, ratesCache) {
   } else if (entry.module === "TICKETING") {
     s = feeModel.ticketingPurchase({ ticketPriceCents: amount, serviceFeeCents: 0, rates });
   } else if (entry.module === "RESERVATION") {
-    s = feeModel.reservationPurchase({ prepaidCents: amount, rates });
+    // Not backfilled yet, so written before 16.12.2026: no commission on the row (it is folded in for display).
+    s = feeModel.reservationPurchase({ prepaidCents: amount, rates, commissionOnPurchase: false });
   } else {
     s = feeModel.subscriptionPayment({ amountCents: amount, rates });
   }
@@ -874,8 +1008,20 @@ function amountNoteOf(split) {
   return parts.join(" · ") || undefined;
 }
 
-function buildRow(entry, ctx, split, isSuperAdmin) {
+function buildRow(entry, ctx, storedSplitOfRow, isSuperAdmin) {
   const id = String(entry.orderId || "");
+  // Reservation payment / refund: shown with the commission (and penalty) folded in.
+  const resInfo = entry.module === "RESERVATION" ? ctx.reservationDisplay?.get(id) : null;
+  const resDelta = reservationDeltaOf(entry, resInfo);
+  const split = resDelta
+    ? {
+        ...storedSplitOfRow,
+        commissionCents: intCents(storedSplitOfRow.commissionCents) + resDelta.commission,
+        organizerNetCents: intCents(storedSplitOfRow.organizerNetCents) + resDelta.organizer,
+        pleisNetCents: intCents(storedSplitOfRow.pleisNetCents) + resDelta.pleis,
+      }
+    : storedSplitOfRow;
+  const penaltyCents = resDelta?.penalty || 0;
   const user = ctx.users.get(String(entry.user));
   const org = ctx.orgs.get(String(entry.organization));
   const company = ctx.companies.get(String(entry.companyOrganizer));
@@ -903,9 +1049,16 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
 
   const gross = split.grossCents != null ? split.grossCents : split.receivedCents;
   const commissioned = entry.module !== "SUBSCRIPTION";
-  // A reservation prepayment carries no commission; the rate belongs on its
-  // reservation_commission row, written at check-in or no-show (Payout v16 §2.2).
-  const commissionRate = commissioned && transactionType !== "reservation_purchase" ? ratePct(split.rates?.commission) : null;
+  // A reservation payment / refund shows the rate of its commission (see reservationDisplayOf).
+  const isResMoneyRow = entry.module === "RESERVATION" && !isCost;
+  const resCommissionShown = isResMoneyRow && intCents(split.commissionCents) !== 0;
+  const commissionRate = !commissioned
+    ? null
+    : isResMoneyRow
+      ? resCommissionShown
+        ? ratePct(resInfo?.rate ?? split.rates?.commission)
+        : null
+      : ratePct(split.rates?.commission);
   const processingRate = ratePct(split.rates?.processing);
   const refundedCents = Math.round(Number(entry.refundedBaseCents) || 0);
   const status =
@@ -959,6 +1112,7 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
         (entry.refund?.causedBy === "organizer" ? Math.round(Number(entry.refund?.processingFeeCents) || 0) : 0),
     ),
     organizerNet: commissioned ? centsToEuro(split.organizerNetCents) : null,
+    penaltyAmount: penaltyCents ? centsToEuro(penaltyCents) : undefined,
     refundedAmount: centsToEuro(refundedCents),
     refundCause: entry.refund?.causedBy || null,
     refundReason: entry.refund?.reasonCode || null,
@@ -1013,6 +1167,14 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
         ...(entry.refund?.causedBy === "guest" && entry.refund?.guestRetainedCents
           ? { cancelFeeAmount: centsToEuro(entry.refund.guestRetainedCents) }
           : {}),
+        // Reservation: the commission's floor and cap, and the organizer's cancel penalty.
+        ...(resCommissionShown
+          ? {
+              commissionFloor: (resInfo?.floorCents ?? split.rates?.floorCents) ? centsToEuro(resInfo?.floorCents ?? split.rates?.floorCents) : null,
+              commissionCap: (resInfo?.capCents ?? split.rates?.capCents) ? centsToEuro(resInfo?.capCents ?? split.rates?.capCents) : null,
+            }
+          : {}),
+        ...(penaltyCents ? { penaltyAmount: centsToEuro(penaltyCents) } : {}),
       },
       paymentComposition: payment.composition,
       // What was bought, per module; the reverse row repeats it as "Refund · …".
@@ -1067,13 +1229,17 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
     },
   };
 
+  // The service fee is paid by the guest: the organizer sees it too (only the gateway
+  // cost and Pleis's own nets stay hidden from them).
+  if (split.serviceFeeCents) row.detail.moneySplit.serviceFeeAmount = centsToEuro(split.serviceFeeCents);
+
   // Superadmin-only figures (Filters v5 §2.5; #8). Never attached for an organizer.
   if (isSuperAdmin) {
     // Pleis gross = commission + processing fee + service fee + P2 of an organizer-caused
     // refund + the cancel fee kept from the guest (+ a penalty, stored as its commission).
     // Prototype v12.8 pleisGross; Q&A-5 #16.
     const { p2, retained } = refundFeesOf(entry);
-    const pleisGross = feeModel.pleisGrossCents(split) + p2 + retained;
+    const pleisGross = feeModel.pleisGrossCents(split) + p2 + retained + penaltyCents;
     row.pleisNet = centsToEuro(split.pleisNetCents);
     row.pleisGross = centsToEuro(pleisGross);
     row.serviceFee = centsToEuro(split.serviceFeeCents || 0);
@@ -1082,10 +1248,7 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
     const ms = row.detail.moneySplit;
     ms.pleisNet = row.pleisNet;
     ms.pleisGross = row.pleisGross;
-    if (split.serviceFeeCents) {
-      ms.serviceFeeLabel = "Service fee · 100% Pleis, Tg4";
-      ms.serviceFeeAmount = row.serviceFee;
-    }
+    if (split.serviceFeeCents) ms.serviceFeeLabel = "Service fee · 100% Pleis, Tg4";
     if (split.gatewayCostCents || track === "payout") {
       ms.gatewayCostLabel = `Gateway cost · ${ratePct(split.rates?.gateway) ?? 0}%, Pleis cost`;
       ms.gatewayCostAmount = -centsToEuro(split.gatewayCostCents);
@@ -1102,6 +1265,9 @@ function buildRow(entry, ctx, split, isSuperAdmin) {
 
 async function buildRows(entries, isSuperAdmin) {
   const ctx = await loadContexts(entries);
+  ctx.reservationDisplay = await reservationDisplayOf(
+    entries.filter((e) => [RES_PURCHASE, RES_REFUND].includes(resTypeOf(e))).map((e) => e.orderId),
+  );
   const cache = new Map();
   const rows = [];
   for (const e of entries) rows.push(buildRow(e, ctx, await splitOf(e, cache), isSuperAdmin));
@@ -1171,6 +1337,29 @@ async function summarize(match, isSuperAdmin) {
     },
   ]);
   const t = agg || { count: 0, gross: 0, totalAmount: 0, captured: 0, commission: 0, processing: 0, refundProcessing: 0, guestRetained: 0, pleisGrossPayout: 0, serviceFee: 0, gateway: 0, organizerNet: 0, pleisNet: 0, provisional: 0 };
+  // Reservation payments and refunds are shown with the commission and penalty
+  // folded in (reservationDisplayOf): the tiles add up what the rows show.
+  const resRows = await PaymentLedgerEntry.find({
+    $and: [
+      match,
+      { module: "RESERVATION" },
+      { $or: [{ transactionType: { $in: [RES_PURCHASE, RES_REFUND] } }, { transactionType: { $exists: false } }] },
+    ],
+  })
+    .select("_id orderId module transactionType status paymentChannel commissionCents")
+    .lean();
+  if (resRows.length) {
+    const display = await reservationDisplayOf(resRows.map((r) => r.orderId));
+    for (const r of resRows) {
+      const d = reservationDeltaOf(r, display.get(String(r.orderId)));
+      if (!d) continue;
+      // The penalty was counted with the commission while it was its own row.
+      t.commission += d.commission + d.penalty;
+      t.organizerNet += d.organizer;
+      t.pleisNet += d.pleis;
+      if (r.paymentChannel !== "offapp" && r.status !== "failed") t.pleisGrossPayout += d.commission + d.penalty;
+    }
+  }
   const out = {
     count: t.count,
     gross: centsToEuro(t.gross),
@@ -1250,115 +1439,6 @@ async function listTransactions(scope, query = {}) {
   };
 }
 
-/**
- * A reservation prepayment carries no commission: its reservation_commission
- * row is written at check-in or no-show (Payout v16 §2.2) and goes into the
- * next statement. The drawer shows the split as it will be (client 15.12.2026):
- *   charged      the row exists: its amount
- *   pending      not checked in yet: what check-in would charge now, with the
- *                Company's rate, floor and cap (same as recordReservationCommission)
- *   not_charged  cancelled or refunded: no row, or its row netted out by the refund
- */
-async function reservationCommissionOf(entry, moneySplit) {
-  const [written, reversed] = await Promise.all([
-    PaymentLedgerEntry.findOne({ entryKey: `res_commission:${String(entry.orderId)}` })
-      .select("commissionCents rates capturedAt notes")
-      .lean(),
-    PaymentLedgerEntry.exists({ entryKey: `res_commission_rev:${String(entry.orderId)}` }),
-  ]);
-  // A refund nets the row out: no commission goes through.
-  const charged = reversed ? null : written;
-  const { UserReservations } = require("@UserReservationsModel");
-  const reservation = charged
-    ? null
-    : await UserReservations.findById(entry.orderId).select("status").lean();
-  const prepaidLeft = Math.max(
-    0,
-    Math.round(Number(entry.capturedCents ?? entry.amountCents) || 0) - Math.round(Number(entry.refundedBaseCents) || 0),
-  );
-
-  let state;
-  let cents = 0;
-  let rates = entry.rates || {};
-  if (charged) {
-    state = "charged";
-    cents = Math.round(Number(charged.commissionCents) || 0);
-    rates = charged.rates || rates;
-  } else if (reversed || !prepaidLeft || ["cancelled", "rejected"].includes(String(reservation?.status))) {
-    state = "not_charged";
-  } else {
-    state = "pending";
-    rates = await resolveRates({ module: "RESERVATION", companyId: entry.companyOrganizer || null });
-    cents = feeModel.reservationCommissionCents({ prepaidCents: prepaidLeft, rates });
-  }
-  const kind = charged ? String(charged.notes || "").split("·").pop().trim() : null;
-  const plus = (euro, c) => (euro == null ? null : Math.round(Number(euro) * 100 - c) / 100);
-  return {
-    state,
-    amount: centsToEuro(cents),
-    rate: ratePct(rates.commission),
-    floor: rates.floorCents != null ? centsToEuro(rates.floorCents) : null,
-    cap: rates.capCents ? centsToEuro(rates.capCents) : null,
-    chargedAt: charged?.capturedAt || null,
-    chargedOn: kind ? COMMISSION_SOURCE[kind] || null : null,
-    status: reservation?.status || null,
-    // The split once the commission is charged.
-    organizerNet: plus(moneySplit.organizerNet, cents),
-    pleisNet: moneySplit.pleisNet != null ? plus(moneySplit.pleisNet, -cents) : null,
-  };
-}
-
-/**
- * Final split of a reservation payment (Q&A-6 #1–#4): every row of the
- * reservation added up, so a refunded or cancelled one shows what really
- * happened, not only the payment row.
- *   payment + completed refunds (refunded to guest, cancel fee kept from the guest,
- *   processing fee of the refund) + commission rows (and their reverse) + the
- *   organizer's cancel penalty; a commission not charged yet (pending check-in or
- *   no-show) is counted as it will be. A declined or unfinished refund is listed
- *   apart and left out of the totals.
- */
-async function reservationFinalOf(entry, rc, isSuperAdmin) {
-  const rows = await PaymentLedgerEntry.find({ orderId: entry.orderId, module: "RESERVATION" })
-    .select("transactionType status capturedCents processingFeeCents commissionCents organizerNetCents pleisNetCents refund capturedAt createdAt")
-    .lean();
-  const int = (v) => Math.round(Number(v) || 0);
-  const refunds = rows.filter((r) => r.transactionType === "reservation_refund");
-  const done = refunds.filter((r) => r.status === "completed");
-  const counted = rows.filter((r) => r.transactionType !== "reservation_refund" || r.status === "completed");
-  const sum = (list, f) => list.reduce((n, r) => n + int(f(r)), 0);
-
-  const pendingCommission = rc?.state === "pending" ? Math.round(Number(rc.amount || 0) * 100) : 0;
-  const commissionRows = rows.filter((r) => r.transactionType === "reservation_commission");
-  const commission = sum(commissionRows, (r) => r.commissionCents) + pendingCommission;
-  const penalty = sum(rows.filter((r) => r.transactionType === "reservation_cancel_penalty"), (r) => r.commissionCents);
-  // The organizer's processing fee: on the payment, less what a refund gave back,
-  // plus the processing fee of a refund it caused (P2).
-  const processing =
-    sum(counted, (r) => r.processingFeeCents) +
-    sum(done.filter((r) => r.refund?.causedBy === "organizer"), (r) => r.refund?.processingFeeCents);
-
-  const label = (r) => ({
-    amount: centsToEuro(-int(r.capturedCents)),
-    cause: r.refund?.causedBy || null,
-    reason: r.refund?.reasonCode || null,
-    at: r.capturedAt || r.createdAt ? new Date(r.capturedAt || r.createdAt).toISOString() : null,
-  });
-  return {
-    paidByGuest: centsToEuro(int(entry.capturedCents ?? entry.amountCents)),
-    refundedToGuest: centsToEuro(sum(done, (r) => r.capturedCents)),
-    cancelFee: centsToEuro(sum(done, (r) => r.refund?.guestRetainedCents)),
-    processingFee: centsToEuro(processing),
-    commission: centsToEuro(commission),
-    commissionState: rc?.state || null,
-    penalty: centsToEuro(penalty),
-    organizerNet: centsToEuro(sum(counted, (r) => r.organizerNetCents) - pendingCommission),
-    pleisNet: isSuperAdmin ? centsToEuro(sum(counted, (r) => r.pleisNetCents) + pendingCommission) : undefined,
-    declinedRefunds: refunds.filter((r) => r.status === "failed").map(label),
-    pendingRefunds: refunds.filter((r) => !["completed", "failed"].includes(r.status)).map(label),
-  };
-}
-
 async function getTransaction(scope, id) {
   if (!ObjectId.isValid(String(id))) return null;
   const { match } = await buildMatch(scope, {});
@@ -1409,10 +1489,6 @@ async function getTransaction(scope, id) {
       status: r.status,
       capturedAt: r.capturedAt,
     }));
-  if (entry.transactionType === "reservation_purchase") {
-    row.detail.moneySplit.reservationCommission = await reservationCommissionOf(entry, row.detail.moneySplit);
-    row.detail.finalSplit = await reservationFinalOf(entry, row.detail.moneySplit.reservationCommission, scope.isSuperAdmin);
-  }
   if (row.detail.reverse) {
     const original = linkedFull.find((r) => r.id === row.detail.reverse.reversesEntryId);
     if (original) {
@@ -1511,6 +1587,7 @@ async function exportTransactionsCsv(scope, query = {}) {
     ["Commission rate %", (r) => (r.commissionRate == null ? "" : r.commissionRate)],
     ["Commission EUR", (r) => money(r.commissionAmount)],
     ["Processing fee EUR", (r) => money(r.processingFeeAmount)],
+    ["Cancel penalty EUR", (r) => money(r.penaltyAmount)],
     ["Organizer payout EUR", (r) => money(r.organizerNet)],
     ...(scope.isSuperAdmin
       ? [

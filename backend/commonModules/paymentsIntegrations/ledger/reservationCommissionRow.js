@@ -1,7 +1,11 @@
 /**
  * reservation_commission row (Payout v16 §2.2, §4.2; Logging Schema v17).
  *
- * The prepayment of a minimum spend reservation carries no commission: the
+ * From 16.12.2026 (client) a prepayment carries its commission on its own row,
+ * charged when it is written (feeModel.reservationPurchase, commissionOnPurchase),
+ * and a refund gives it back on its reverse row, as in ordering: no row here.
+ * This row is still written for a free reservation (nothing prepaid) and for a
+ * prepayment written before that, which carries no commission. For those the
  * commission arises when the reservation is realized, as its own row with
  * nothing captured:
  *
@@ -54,6 +58,8 @@ async function recordReservationCommission({ reservation, source, at = new Date(
   if (!reservation?._id || !REALIZED.has(String(reservation.status))) return null;
 
   const prepayment = await findPrepayment(reservation._id);
+  // The commission is already on the prepayment row (16.12.2026): nothing to write.
+  if (prepayment?.commissionOnPurchase) return null;
   // A refunded prepayment leaves nothing to commission on top of it.
   const prepaidCents = prepayment
     ? Math.max(0, Math.round(Number(prepayment.capturedCents ?? prepayment.amountCents) || 0) - Math.round(Number(prepayment.refundedBaseCents) || 0))
