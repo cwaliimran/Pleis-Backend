@@ -71,6 +71,7 @@ async function refundViaMonri({ orderNumber, amountCents, currency = "EUR", know
           timeout: 30000,
           responseType: "text",
           validateStatus: () => true,
+          lookup: require("./monriDns").monriLookup,
         },
       );
     } catch (err) {

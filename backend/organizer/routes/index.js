@@ -25,6 +25,8 @@ router.use("/events-analytics", require("../../admin/events/analytics/analyticsR
 router.use("/qr-code", require("../qr/qrRoutes"));
 router.use("/highlights", require("../highlights/highlightRoutes"));
 router.use("/reservations", require("../../admin/reservation/reservationRoutes"));
+// Void voucher (Requirement Set #39)
+router.use("/vouchers", require("../../commonModules/vouchers/voucherRoutes"));
 router.use("/events", require("../../admin/events/eventRoutes"));
 router.use("/venues", require("../venues/venuesRoutes"));
 router.use("/ticketing", require("../../admin/ticketing/ticketingsRoutes"));

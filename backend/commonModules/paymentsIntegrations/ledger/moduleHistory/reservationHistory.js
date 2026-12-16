@@ -192,6 +192,18 @@ function voucherOf(r, slots, now) {
     validUntil: validTo ? `${t < now ? "expired" : "to"} ${zagrebDay(validTo).slice(0, 5)} ${zagrebTime(validTo)}` : undefined,
     expiringWithin7Days: Boolean(t && t >= now && t - now <= 7 * DAY && status === "ISSUED"),
     validToIso: validTo,
+    // Void voucher (Requirement Set #39): manual deductions, newest first.
+    deductions: (r.voucher.deductions || [])
+      .slice()
+      .reverse()
+      .map((d) => ({
+        amount: c.round2(d.amount),
+        balanceAfter: c.round2(d.balanceAfter),
+        by: d.byName || null,
+        role: d.role || null,
+        via: d.via === "mobile_staff_app" ? "Staff app" : "Web admin",
+        at: d.at ? `${zagrebDay(d.at)} ${zagrebTime(d.at)}` : null,
+      })),
   };
 }
 

@@ -26,7 +26,9 @@ router.post(
  * @route POST /ticketings
  * @desc Create a new ticketing (Admin, Organizer, Manager only)
  */
-router.post("/", roleMiddleware(["admin", "organizer", "manager"]), createTicketing);
+// A new ticket type needs ticketing in force (plan + billing setup fee) and the Billko key.
+const { requireTicketing } = require("../../commonModules/subscriptions/company/moduleAccess");
+router.post("/", roleMiddleware(["admin", "organizer", "manager"]), requireTicketing(), createTicketing);
 
 
 //getTicketingDetails

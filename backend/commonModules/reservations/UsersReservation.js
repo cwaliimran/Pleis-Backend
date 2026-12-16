@@ -237,6 +237,8 @@ const UserReservationsSchema = new mongoose.Schema(
             "cancelled",
             "refundRequested",
             "refundProcessed",
+            // Void voucher (Requirement Set #39): staff deducted part or all of the voucher.
+            "voucherDeducted",
           ],
           required: true,
         },
@@ -281,6 +283,24 @@ const UserReservationsSchema = new mongoose.Schema(
       // Legacy field; reservation_confirmation + PLS voucher now issue at payment
       // (reservation finalizer / webhook). Ordering with voucher issues ordering_confirmation.
       fiscalDocumentEnqueuedAt: { type: Date, default: null },
+      // Void voucher (Requirement Set #39; Legal_req_features_2 §2): every manual deduction
+      // made in Order Management or the staff app. Append-only; moves no money.
+      deductions: {
+        type: [
+          {
+            _id: false,
+            amount: { type: Number, required: true },
+            balanceAfter: { type: Number, required: true },
+            by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+            byName: { type: String, default: "" },
+            role: { type: String, default: "" },
+            via: { type: String, enum: ["web_admin_app", "mobile_staff_app"], default: "web_admin_app" },
+            venue: { type: mongoose.Schema.Types.ObjectId, ref: "Organizations", default: null },
+            at: { type: Date, default: Date.now },
+          },
+        ],
+        default: [],
+      },
     },
 
     userBillingInformation: {

@@ -64,6 +64,7 @@ async function createPayByLink(amount) {
         "Content-Type": "application/json",
         Authorization: buildAuthorizationHeader({ body, fullpath }),
       },
+      lookup: require("./monriDns").monriLookup,
     }
   );
 
@@ -130,6 +131,7 @@ async function verifyTransaction(orderNumber) {
     timeout: 15000,
     responseType: "text",
     validateStatus: () => true,
+    lookup: require("./monriDns").monriLookup,
   });
 
   const order = response.status === 200 ? parseMonriOrderXml(response.data) : null;

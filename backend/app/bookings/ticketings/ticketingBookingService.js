@@ -177,6 +177,16 @@ const createTicketingBookingService = async (
   const isRewardOrChallengeBooking =
     BOOKING_ORDERS_REFS.has(data.bookingReference);
 
+  // Ticketing must be in force for the organizer (plan + billing setup fee paid);
+  // a paid ticket also needs its Billko key, checked below (16.12.2026).
+  if (!isRewardOrChallengeBooking) {
+    await require("../../../commonModules/subscriptions/company/moduleAccess").assertModule(companyOrganizer, "ticketing")
+      .catch((err) => {
+        err.message = "ticketing_not_active";
+        throw err;
+      });
+  }
+
   /* ---------- PAYMENT STATE ---------- */
 
   let paymentMethod = null;

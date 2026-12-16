@@ -66,6 +66,12 @@ const RESERVATION_NOTIFICATION_MAP = {
     bodyKey: "reservation_refunded_body",
   },
 
+  // Void voucher (Requirement Set #39): staff deducted part or all of the voucher.
+  RESERVATION_VOUCHER_DEDUCTED: {
+    titleKey: "reservation_voucher_deducted_title",
+    bodyKey: "reservation_voucher_deducted_body",
+  },
+
   // Confirmed → No-show (marked by staff)
   RESERVATION_NO_SHOW: {
     titleKey: "reservation_no_show_title",
@@ -228,6 +234,8 @@ const sendReservationNotification = async ({
       amount: ctx.refundAmount || formatAmount(reservation.amount),
       newTiming: ctx.newTiming || "",
       status: ctx.status || reservation.status || "",
+      deducted: ctx.deducted || "",
+      remaining: ctx.remaining || "",
     };
 
     const bodyKey = typeof config.bodyKey === "function" ? config.bodyKey(ctx) : config.bodyKey;
