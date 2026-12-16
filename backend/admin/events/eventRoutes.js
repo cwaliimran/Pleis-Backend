@@ -20,7 +20,21 @@ const createRateLimiter = require("../../helperUtils/rateLimiter");
 const auth = require("../../middlewares/authMiddleware");
 const roleMiddleware = require("../../middlewares/roleMiddleware");
 
+const { requireTicketing } = require("../../commonModules/subscriptions/company/moduleAccess");
+
 const router = express.Router();
+
+// Creating, cloning or re-publishing an event needs ticketing in force (plan + billing
+// setup fee) and the Company's Billko key (Billko v3.5 §2.2). Admins pass.
+const ticketingGate = requireTicketing();
+// Only a status change to active publishes: an edit of a live event is not gated.
+const publishGate = requireTicketing(async (req) => {
+  if (req.body?.basicInfo?.status !== "active") return false;
+  const mongoose = require("mongoose");
+  if (!mongoose.isValidObjectId(String(req.params.id))) return false;
+  const current = await mongoose.model("Event").findById(req.params.id).select("status").lean();
+  return Boolean(current) && current.status !== "active";
+});
 
 router.use(auth);
 
@@ -28,7 +42,7 @@ router.use(auth);
 const apiRateLimiter = createRateLimiter("Events");
 
 // Create a new event
-router.post("/", roleMiddleware(["organizer", "admin", "manager"]), createEvent);
+router.post("/", roleMiddleware(["organizer", "admin", "manager"]), ticketingGate, createEvent);
 
 // Get all events with paginationx
 router.get("/", apiRateLimiter, getEvents);
@@ -54,13 +68,13 @@ router.get("/:id/notifications", getEventNotifications);
 router.get("/:id/ratting", getEventRatings);
 
 // Update an existing event
-router.put("/:id", updateEvent);
+router.put("/:id", publishGate, updateEvent);
 
 // Delete a event
 router.delete("/:id", deleteEvent);
 
 // Clone an existing event
-router.post("/:id/clone", roleMiddleware(["organizer", "admin", "manager"]), cloneEvent);
+router.post("/:id/clone", roleMiddleware(["organizer", "admin", "manager"]), ticketingGate, cloneEvent);
 
 router.get("/:id/ticketings", roleMiddleware(["organizer", "admin", "manager"]),apiRateLimiter, getEventTicketings);
 

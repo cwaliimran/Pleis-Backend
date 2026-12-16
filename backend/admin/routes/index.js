@@ -45,6 +45,8 @@ router.use("/loyalty", require("../loyalty/loyaltyRoutes"));
 router.use("/global-loyalty", require("../globalLoyalty/loyaltyRoutes"));
 // reservation
 router.use("/reservations", require("../reservation/reservationRoutes"));
+// Void voucher (Requirement Set #39)
+router.use("/vouchers", require("../../commonModules/vouchers/voucherRoutes"));
 router.use("/reservation-preferences", require("../reservation/reservationPreferences/reservationPreferencesRoutes"));
 router.use(
   "/reservation-types",

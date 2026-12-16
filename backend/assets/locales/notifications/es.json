@@ -123,6 +123,8 @@
   "reservation_cancelled_by_venue_refund_body": "Tu reserva para {venue} fue cancelada por el local. Se está reembolsando tu depósito de {amount} €.",
   "reservation_refunded_title": "Depósito reembolsado",
   "reservation_refunded_body": "Se ha reembolsado tu depósito de {amount} € para {venue}.",
+  "reservation_voucher_deducted_title": "Bono utilizado",
+  "reservation_voucher_deducted_body": "Se han utilizado {deducted} € de tu bono en {venue}. Saldo restante: {remaining} €.",
   "reservation_no_show_title": "Marcada como no presentada",
   "reservation_no_show_body": "Tu reserva en {venue} fue marcada como no presentada.",
   "reservation_no_show_forfeited_body": "Tu reserva en {venue} fue marcada como no presentada. El vale se perdió según la política de no presentación del local.",

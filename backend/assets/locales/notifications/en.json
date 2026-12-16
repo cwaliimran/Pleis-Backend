@@ -123,6 +123,8 @@
   "reservation_cancelled_by_venue_refund_body": "Your reservation for {venue} was cancelled by the venue. Your €{amount} deposit is being refunded.",
   "reservation_refunded_title": "Deposit refunded",
   "reservation_refunded_body": "Your €{amount} deposit for {venue} has been refunded.",
+  "reservation_voucher_deducted_title": "Voucher used",
+  "reservation_voucher_deducted_body": "€{deducted} was used from your voucher at {venue}. Remaining balance: €{remaining}.",
   "reservation_no_show_title": "Marked as no-show",
   "reservation_no_show_body": "Your reservation at {venue} was marked as no-show.",
   "reservation_no_show_forfeited_body": "Your reservation at {venue} was marked as no-show. The voucher was forfeited per the venue's no-show policy.",

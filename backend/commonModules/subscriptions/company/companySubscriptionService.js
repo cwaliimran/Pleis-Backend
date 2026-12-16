@@ -189,8 +189,11 @@ async function viewOf(sub, { role, D, now = new Date() } = {}) {
     contractHolder: names.holder,
     contractNumber: sub.contractNumber,
     plan: { modules: plan.modules, orgs: plan.orgs, contract: plan.contract },
-    // Modules in force right now (#18 / #88 gating): ticketing always, the rest when in a paid plan.
+    // Modules in force right now (#18 / #88 gating): in a paid plan; ticketing once the
+    // billing setup fee is paid (§4).
     activeModules: require("./moduleAccess").activeModulesOf(sub, D),
+    // What selling tickets still needs: ticketing in force and the Company's Billko key.
+    ticketingSetup: await require("./moduleAccess").ticketingReadiness(sub.companyId).catch(() => null),
     // Gated modules off with no history of their own: locked whole in the Partner Dashboard (Q&A-4 #2).
     lockedModules: await (async () => {
       const access = require("./moduleAccess");

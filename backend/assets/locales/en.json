@@ -983,5 +983,17 @@
   "sales_terms_acceptance_required": "Please accept the Sales Terms to continue.",
   "age_confirmation_required": "Please confirm you are at least 16 years old to continue.",
   "withdrawal_waiver_required": "Please confirm the right of withdrawal notice for each ticket to continue.",
-  "module_not_in_plan": "This organizer's plan does not include this module."
+  "module_not_in_plan": "This organizer's plan does not include this module.",
+  "ticketing_not_active": "Ticketing is not active. Add Ticketing to your plan and pay the billing setup fee in Payments > Subscription.",
+  "billko_account_required": "Enter your company's Billko API key in Business Details before selling tickets.",
+  "voucher_found": "Voucher found",
+  "voucher_deducted": "Amount deducted from the voucher",
+  "voucher_code_required": "Enter the voucher code.",
+  "voucher_not_found": "Voucher not found.",
+  "voucher_amount_invalid": "Enter an amount greater than zero.",
+  "voucher_expired": "This voucher has expired.",
+  "voucher_already_used": "This voucher is already fully used.",
+  "voucher_not_active": "This voucher can no longer be used.",
+  "voucher_amount_exceeds_balance": "The amount is higher than the remaining balance.",
+  "voucher_held_by_order": "An open app order is using this voucher. Finish or cancel that order first."
 }

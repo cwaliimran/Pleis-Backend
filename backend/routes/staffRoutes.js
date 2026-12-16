@@ -11,6 +11,8 @@ router.use("/organizations", require("../staff/organizations/organizationRoutes"
 router.use("/menu-items", require("../staff/menuItemsAndOrdering/menuItems/menuItemsRoutes"));
 router.use("/menu/orders", require("../app/menuItemsAndOrdering/orders/orderRoutes"));
 //in app ordering
+// Void voucher (Requirement Set #39): staff with the In App Ordering feature
+router.use("/vouchers", require("../commonModules/vouchers/voucherRoutes"));
 router.use("/in-app-ordering", require("../staff/menuItemsAndOrdering/ordermanagement/inAppOrderingRoutes"));
 //transactions and points
 router.use("/points", require("../staff/transactions/transactionsRoutes"));

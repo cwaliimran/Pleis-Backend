@@ -73,5 +73,17 @@
   "withdrawal_waiver_required": "Confirma el aviso sobre el derecho de desistimiento de cada entrada para continuar.",
   "refund_not_sent": "No se pudo contactar con Monri. No se reembolsó nada. Inténtelo de nuevo.",
   "refund_unknown": "Monri no respondió. El reembolso se está comprobando con Monri.",
-  "module_not_in_plan": "El plan de este organizador no incluye este módulo."
+  "module_not_in_plan": "El plan de este organizador no incluye este módulo.",
+  "ticketing_not_active": "La venta de entradas no está activa. Añada Ticketing a su plan y pague la tarifa de configuración de facturación en Pagos > Suscripción.",
+  "billko_account_required": "Introduzca la clave API de Billko de su empresa en Datos de la empresa antes de vender entradas.",
+  "voucher_found": "Bono encontrado",
+  "voucher_deducted": "Importe descontado del bono",
+  "voucher_code_required": "Introduce el código del bono.",
+  "voucher_not_found": "Bono no encontrado.",
+  "voucher_amount_invalid": "Introduce un importe mayor que cero.",
+  "voucher_expired": "Este bono ha caducado.",
+  "voucher_already_used": "Este bono ya se ha usado por completo.",
+  "voucher_not_active": "Este bono ya no se puede usar.",
+  "voucher_amount_exceeds_balance": "El importe supera el saldo restante.",
+  "voucher_held_by_order": "Un pedido abierto en la app está usando este bono. Complétalo o cancélalo primero."
 }

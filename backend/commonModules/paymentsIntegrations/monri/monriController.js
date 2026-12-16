@@ -218,6 +218,7 @@ async function createMonriWalletPayment(payload) {
         },
         timeout: 20000,
         family: 4,
+        lookup: require("./monriDns").monriLookup,
       });
       if (response.data?.client_secret) return response.data;
       lastError = new Error("monri_form_failed");
@@ -269,6 +270,7 @@ async function createMonriCardPaymentUrl(sessionFields) {
           },
           timeout: 20000,
           family: 4,
+          lookup: require("./monriDns").monriLookup,
           validateStatus: () => true,
         },
       );

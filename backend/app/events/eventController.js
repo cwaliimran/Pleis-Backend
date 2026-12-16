@@ -201,7 +201,10 @@ const getEventDetails = async (req, res) => {
     const companyId = data.event.companyOrganizer?._id || data.event.companyOrganizer || data.event.creator?._id || data.event.creator;
     const activeModules = await getActiveModules(companyId);
     data.activeModules = activeModules;
-    if (!activeModules.includes("ticketing")) data.ticketings = [];
+    // Tickets are offered only when the organizer can sell them: ticketing in force
+    // and its Billko key entered (Billko v3.5 §2.2).
+    const { ticketingReadiness } = require("../../commonModules/subscriptions/company/moduleAccess");
+    if (!activeModules.includes("ticketing") || !(await ticketingReadiness(companyId)).billkoKey) data.ticketings = [];
     if (!activeModules.includes("reservations")) data.reservations = [];
     data.announcements.giveaways = giveaway.Giveaways;
     data.reviews = reviews||{};
