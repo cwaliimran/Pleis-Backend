@@ -66,9 +66,19 @@ eq(
   { commission: 120, processing: 0, serviceFee: 163, gateway: 22, captured: 2163, organizerNet: 1880, pleisNet: 261 },
 );
 eq(
-  "reservation prepayment 100.00 → 98.50 / 0.50 / 1.00 (no commission on the prepayment)",
+  "reservation prepayment 100.00 → 92.50 / 6.50 / 1.00 (commission 6 % on the row, 16.12.2026)",
   pick(fee.reservationPurchase({ prepaidCents: 10000, rates: RES })),
+  { commission: 600, processing: 150, serviceFee: 0, gateway: 100, captured: 10000, organizerNet: 9250, pleisNet: 650 },
+);
+eq(
+  "reservation prepayment written before 16.12.2026 → 98.50 / 0.50 / 1.00 (commission at check-in)",
+  pick(fee.reservationPurchase({ prepaidCents: 10000, rates: RES, commissionOnPurchase: false })),
   { commission: 0, processing: 150, serviceFee: 0, gateway: 100, captured: 10000, organizerNet: 9850, pleisNet: 50 },
+);
+eq(
+  "reservation prepayment 400.00 → commission capped at 15.00",
+  fee.reservationPurchase({ prepaidCents: 40000, rates: RES }).commissionCents,
+  1500,
 );
 eq(
   "off-app order 800.00 → nothing captured, organizer −40.00, Pleis +40.00",
@@ -129,7 +139,8 @@ for (let i = 0; i < 2000; i += 1) {
     fee.orderingPurchase({ grossCents: gross, tipCents: tip, voucherCents: voucher, rates });
     fee.orderingPurchase({ grossCents: gross, offApp: true, rates });
     fee.ticketingPurchase({ ticketPriceCents: gross, serviceFeeCents: tip, rates });
-    fee.reservationPurchase({ prepaidCents: gross, rates });
+    fee.reservationPurchase({ prepaidCents: gross, rates: { ...rates, floorCents: tip, capCents: gross } });
+    fee.reservationPurchase({ prepaidCents: gross, rates, commissionOnPurchase: false });
   } catch (err) {
     invariantOk = false;
     console.log(err.message);
@@ -250,6 +261,33 @@ eq("invariant holds on every random row", invariantOk, true);
   eq("guest in window over the pair: organizer 0, Pleis +1.03, Monri 1.97", pair(prepaid, guestCancel.row), { organizer: 0, pleis: 103, monri: 197 });
   const orgCancel = refunds.computeRefund({ original: prepaid, mode: "full", reasonCode: "reservation_cancelled_by_organizer" });
   eq("organizer cancels prepayment 100.00: guest 100.00, organizer pays 3.00", [orgCancel.guestGetsCents, pair(prepaid, orgCancel.row).organizer], [10000, -300]);
+  // Client call 16.12.2026: the refund gives the commission of the prepayment row back.
+  eq(
+    "guest cancel row: gross −97.00, commission −6.00, processing −1.50, organizer −92.50, Pleis −5.47",
+    pick(guestCancel.row),
+    { commission: -600, processing: -150, serviceFee: 0, gateway: 97, captured: -9700, organizerNet: -9250, pleisNet: -547 },
+  );
+  const penaltyRow = refunds.reservationPenaltyRow({ prepaidCents: 10000, rates: RES });
+  eq(
+    "organizer cancel row: gross −100.00, commission −6.00, organizer −95.50 (−113.50 with the 18.00 penalty row)",
+    [pick(orgCancel.row), orgCancel.row.organizerNetCents + penaltyRow.organizerNetCents],
+    [{ commission: -600, processing: 0, serviceFee: 0, gateway: 100, captured: -10000, organizerNet: -9550, pleisNet: -550 }, -11350],
+  );
+  eq(
+    "organizer cancel payout: Pleis 19.00, organizer −21.00, Monri 2.00",
+    {
+      pleis: prepaid.pleisNetCents + orgCancel.row.pleisNetCents + penaltyRow.pleisNetCents,
+      organizer: prepaid.organizerNetCents + orgCancel.row.organizerNetCents + penaltyRow.organizerNetCents,
+      monri: prepaid.gatewayCostCents + orgCancel.row.gatewayCostCents,
+    },
+    { pleis: 1900, organizer: -2100, monri: 200 },
+  );
+  const oldPrepaid = original("RESERVATION", fee.reservationPurchase({ prepaidCents: 10000, rates: RES, commissionOnPurchase: false }));
+  eq(
+    "prepayment written before 16.12.2026: its refund returns no commission (its own row is netted out)",
+    refunds.computeRefund({ original: oldPrepaid, mode: "full", reasonCode: "reservation_cancelled_in_window" }).commissionC,
+    0,
+  );
   eq("penalty at 6 %: 3 × 6.00 = 18.00", refunds.reservationPenaltyCents({ prepaidCents: 10000, rates: RES }), 1800);
   eq("penalty on a free reservation: 3 × floor 2.00 = 6.00", refunds.reservationPenaltyCents({ prepaidCents: 0, rates: RES }), 600);
   eq("penalty is capped: 3 × min(6 % of 400.00, 15.00) = 45.00", refunds.reservationPenaltyCents({ prepaidCents: 40000, rates: RES }), 4500);

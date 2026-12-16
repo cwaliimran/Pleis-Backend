@@ -12,8 +12,9 @@
  *   commission   on the VALUE OF THE SALE
  *                  ordering:     (order amount − voucher_applied) × c   (never on the tip)
  *                  ticketing:    ticket price (without service fee) × c
- *                  reservations: 0 on the prepayment; the reservation_commission row
- *                                carries min(max(rate × prepaid, floor), cap)
+ *                  reservations: on the prepayment row when it is written (16.12.2026),
+ *                                min(max(rate × prepaid, floor), cap); a free reservation
+ *                                (nothing prepaid) gets its own reservation_commission row
  *   processing   on the amount ACTUALLY CAPTURED, only when Pleis collects
  *                  (ordering + reservations; 0 on ticketing and off-app)
  *   gateway      on the amount actually captured (0 off-app)
@@ -149,9 +150,16 @@ function ticketingPurchase({ ticketPriceCents, serviceFeeCents = 0, rates }) {
   );
 }
 
-/** reservation_purchase (prepaid minimum spend): pays out less the processing fee only. */
-function reservationPurchase({ prepaidCents, rates }) {
+/**
+ * reservation_purchase (prepaid minimum spend). Like ordering (client 16.12.2026):
+ * the commission is charged on the payment row when it is written,
+ * min(max(rate × prepaid, floor), cap); a refund gives it back on its reverse row.
+ *   commissionOnPurchase false: the pre-16.12.2026 rule (commission 0 here, its own
+ *   reservation_commission row at check-in or no-show), only for recomputing old rows.
+ */
+function reservationPurchase({ prepaidCents, rates, commissionOnPurchase = true }) {
   const prepaid = Math.max(0, cents(prepaidCents));
+  const commission = commissionOnPurchase && prepaid > 0 ? reservationCommissionCents({ prepaidCents: prepaid, rates }) : 0;
   const processing = pct(prepaid, rates.processing);
   const gateway = pct(prepaid, rates.gateway);
   return assertInvariant(
@@ -162,11 +170,12 @@ function reservationPurchase({ prepaidCents, rates }) {
       voucherAppliedCents: 0,
       serviceFeeCents: 0,
       capturedCents: prepaid,
-      commissionCents: 0,
+      commissionCents: commission,
       processingFeeCents: processing,
       gatewayCostCents: gateway,
-      organizerNetCents: prepaid - processing,
-      pleisNetCents: processing - gateway,
+      organizerNetCents: prepaid - commission - processing,
+      pleisNetCents: commission + processing - gateway,
+      commissionOnPurchase: Boolean(commissionOnPurchase),
       rates: snapshot(rates),
     },
     prepaid,
@@ -182,7 +191,11 @@ function reservationCommissionCents({ prepaidCents, rates }) {
   return value;
 }
 
-/** reservation_commission row (written at check-in / no-show / auto check-in — phase 6). */
+/**
+ * reservation_commission row (written at check-in / no-show / auto check-in): only a
+ * free reservation (nothing prepaid) and a prepayment written before 16.12.2026,
+ * which carries no commission of its own.
+ */
 function reservationCommission({ prepaidCents, rates, waivedByAllowance = false }) {
   const commission = waivedByAllowance ? 0 : reservationCommissionCents({ prepaidCents, rates });
   return assertInvariant(

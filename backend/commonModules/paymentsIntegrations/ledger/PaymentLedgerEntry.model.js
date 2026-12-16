@@ -145,6 +145,12 @@ const paymentLedgerEntrySchema = new mongoose.Schema(
       pspRateId: { type: mongoose.Schema.Types.ObjectId, default: null },
     },
     commissionWaivedByAllowance: { type: Boolean, default: false },
+    /**
+     * Reservation prepayment written from 16.12.2026: its commission is on this row
+     * (feeModel.reservationPurchase), so check-in / no-show writes no commission row.
+     * false on older prepayments, which get theirs at check-in or no-show.
+     */
+    commissionOnPurchase: { type: Boolean, default: false },
     /** When the service completed (v17 payout_eligible_at). */
     payoutEligibleAt: { type: Date, default: null, index: true },
     /** Reservation prepayment: end of the free cancellation window at booking (policy snapshot). */

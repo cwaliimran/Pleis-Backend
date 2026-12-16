@@ -199,10 +199,11 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
 7. Q&A-4 rules (11.12.2026)
 
 7.1 Reservation prepayment: the purchase row is HELD (never EXCLUDED) until the free
-    cancellation window closes, then PENDING. Commission on it is 0. The Pleis commission is
-    its own row (res_commission:<reservationId>, organizer −commission, Pleis +commission,
-    nothing captured), written at check-in, at auto check-in (48 h after the last slot ends
-    while still confirmed) or at no-show. Base = prepayment captured − refunded base.
+    cancellation window closes, then PENDING. (Commission: changed on 16.12.2026, see 9.5.
+    Until then it was 0 on the prepayment and the Pleis commission was its own row
+    res_commission:<reservationId>, organizer −commission, Pleis +commission, nothing
+    captured, written at check-in, at auto check-in (48 h after the last slot ends while
+    still confirmed) or at no-show. Base = prepayment captured − refunded base.)
     Code: ledgerWriter.js initialPayoutFields; ledger/reservationCommissionRow.js;
     reservationStatusService.js changeReservationStatus; reservationAutoCheckIn.js (cron
     cron:reservation-settlement, every 15 min); scripts/migrateReservationSettlement.js.
@@ -323,7 +324,9 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
     refundRoutes.js POST /offapp/preview, POST /offapp; refundSideEffects.js offapp branch;
     ledger/offAppFiscalizeService.js offAppEligibleQuery and the batch credit.
 
-9.3 Reservation commission (decided 15.12.2026, Payout v16 §2.2 kept): commission is charged
+9.3 Reservation commission (decided 15.12.2026, Payout v16 §2.2 kept; REPLACED on 16.12.2026
+    by 9.5 for prepayments written from then on, still the rule for older prepayments and
+    for free reservations): commission is charged
     only at check-in, automatic check-in or no-show, as its own reservation_commission row,
     PENDING and eligible at once, so it goes into the next statement. The prepayment row keeps
     commission 0. A reservation cancelled or refunded before that has no commission row.
@@ -333,24 +336,60 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
       netted out by a reverse row res_commission_rev:<reservationId> (commission −C,
       organizer +C, Pleis −C), written once by the refund's record step, so the pair is
       €0 in the statement. Rows are never edited.
-    - The transaction drawer of a prepayment shows the split as it will be: the commission
-      (rate, floor, cap of the Company) and the organizer net / Pleis net after it.
-      pending = not checked in yet (what check-in would charge now); charged = the row exists;
-      not charged = cancelled, declined or refunded.
-    Code: ledger/transactionList/transactionListService.js reservationCommissionOf;
-    admin panel transaction-detail-modal.tsx (Money split); ledger/reservationCommissionRow.js
-    invalidateReservationCommission, called from refundSideEffects.js recordReservation.
+    Code: ledger/reservationCommissionRow.js invalidateReservationCommission, called from
+    refundSideEffects.js recordReservation. How the transaction history shows it: 9.4.
 
-9.4 Final split of a reservation payment (Q&A-6 #1–#4): the transaction drawer of a reservation
-    payment adds up all of the reservation's rows: the payment, completed refunds (refunded to
-    the guest, cancel fee kept from the guest, the organizer's processing fee both ways),
-    commission rows and their reverse, and the organizer's cancel penalty. A commission not
-    charged yet is counted as it will be (pending check-in or no-show). A declined or
-    unfinished refund is listed apart and left out of the totals.
-    Examples, €200 prepaid, 6 %, floor €2, cap €12:
-      guest cancels in the window   refunded −194, cancel fee 6, organizer net 0
-      organizer cancels             refunded −200, processing 6, penalty 36, organizer net −42
-      checked in                    processing 3, commission 12, organizer net 185
-    (With the cap at €10 the commission is €10 and the penalty €30.)
-    Code: transactionListService.js reservationFinalOf; admin transaction-detail-modal.tsx
-    FinalSplitSection.
+9.4 Reservations in the transaction history (client call 16.12.2026; replaces the "pending"
+    commission and the Final split of Q&A-6). Every reservation is shown like ordering and
+    ticketing. A prepayment written from 16.12.2026 already stores this (9.5); for an older
+    one it is folded in for display only (its ledger rows of 9.3 stay as they are):
+    - The payment row carries the commission from the start: commission C, organizer net − C,
+      Pleis net + C. Older prepayment: C = the commission row when check-in or no-show wrote
+      it, else min(max(rate × prepaid, floor), cap) with the payment's own rate (the 3 × C
+      penalty base); a commission row netted out without any refund (e.g. a chargeback): C = 0.
+    - One refund row gives it back (the completed one, else the one still running):
+      commission − C, organizer net + C, Pleis net − C. The organizer's cancel refund also
+      carries the cancel penalty P (organizer net − P, Pleis net + P), for display, as the
+      penalty stays its own ledger row; with no approved refund the penalty is shown on the
+      payment row.
+    - A paid reservation's commission rows (and their reverse) and its penalty row are folded
+      in and left out of the list, the tiles and the CSV (a type filter that names them
+      still lists them). A free reservation's rows stay. Over a reservation the rows shown
+      add up to the ledger to the cent, and the tiles add up the rows shown.
+    Example from the call, €100 prepaid, processing 1.5 %, Monri 1 %, commission 6 %:
+      payment                gross 100, commission 6, processing 1.5, Monri 1,
+                             Pleis net 6.5, organizer net 92.5
+      organizer cancels      gross −100, commission −6, processing of the refund 1.5,
+                             penalty 18, Monri 1, Pleis net 12.5, organizer net −113.5
+                             → payout Pleis 19, organizer −21, Monri 2
+      guest cancels          gross −97, commission −6, processing −1.5, cancel fee 3,
+                             Monri 0.97, Pleis net −5.47, organizer net −92.5
+                             → payout Pleis 1.03, organizer 0, Monri 1.97
+    Code: transactionListService.js reservationDisplayOf, reservationDeltaOf,
+    foldedReservationRowsClause (buildMatch), buildRow, summarize; admin
+    transaction-detail-modal.tsx (Money split: commission with min / max, cancel penalty)
+    and transaction-history-table-row.tsx (cancel penalty in the fees cell).
+
+9.5 Reservation commission on the payment row (client confirmed 16.12.2026: "charge commission
+    on the row instantly, no row updating, payouts work with the sum"). Replaces 9.3 for
+    prepayments written from then on:
+    - The prepayment row carries the commission when it is written, like ordering:
+      commission = min(max(rate × prepaid, floor), cap) with the Company's rates at capture,
+      organizer net = prepaid − commission − processing fee, Pleis net = commission +
+      processing fee − gateway cost. The row is flagged commissionOnPurchase.
+    - Nothing is written later: check-in, automatic check-in and no-show write no commission
+      row for it, and no row is ever edited.
+    - A refund (whole only) gives the whole commission back on its reverse row, by cause as in
+      ordering: guest −(C − commission − P1), organizer −(C − commission + P2), Pleis
+      −(C − commission − P1). The organizer's cancel penalty (3 × commission) stays its own row,
+      written once (FEE-RES-CANCEL on the commission eRačun).
+    - Payouts and statements add the rows up: payment + refund (+ penalty). The commission
+      eRačun bills received − organizer net per row, so it follows with no change.
+    - Older prepayments (commission 0, flag false) keep 9.3: their commission row at check-in or
+      no-show and its reverse on a refund. The v17 backfill (migrateLedgerV17 --force) keeps
+      each row on the rule it was written under. A free reservation (nothing prepaid) still
+      gets its commission row at check-in or no-show.
+    Code: ledger/feeModel.js reservationPurchase; ledger/ledgerV17.js computePurchaseFields;
+    PaymentLedgerEntry.model.js commissionOnPurchase; ledger/reservationCommissionRow.js
+    recordReservationCommission (skips a flagged prepayment); refunds/refundAmounts.js
+    computeRefund (RESERVATION commission); scripts/verifyMoneyFlowsV17.js.

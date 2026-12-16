@@ -164,7 +164,13 @@ async function computePurchaseFields(row, opts = {}) {
     split = feeModel.ticketingPurchase({ ticketPriceCents: price, serviceFeeCents: fee, rates });
     payoutEligibleAt = ctx.eventEndAt ? new Date(ctx.eventEndAt) : null;
   } else if (module === "RESERVATION") {
-    split = feeModel.reservationPurchase({ prepaidCents: amountCents, rates });
+    // The commission is on the prepayment row (16.12.2026). A backfill of an older row
+    // passes commissionOnPurchase false: that one got its commission at check-in.
+    split = feeModel.reservationPurchase({
+      prepaidCents: amountCents,
+      rates,
+      commissionOnPurchase: opts.commissionOnPurchase !== false,
+    });
     // Pays out on its own once the free cancellation window closes (v17).
     payoutEligibleAt = ctx.freeCancelUntil || at;
   } else if (module === "SUBSCRIPTION") {
@@ -196,6 +202,7 @@ async function computePurchaseFields(row, opts = {}) {
     rates: { ...split.rates, pspRateId: rates.pspRateId || null },
     payoutEligibleAt,
     freeCancelUntil: module === "RESERVATION" ? ctx.freeCancelUntil || null : null,
+    commissionOnPurchase: module === "RESERVATION" ? Boolean(split.commissionOnPurchase) : false,
     // Off-app: the organizer fiscalizes its own receipt; Pleis has no document (v17).
     documentStatus: offApp ? "NONE" : "PENDING",
   };

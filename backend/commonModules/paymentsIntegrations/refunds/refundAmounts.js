@@ -4,7 +4,8 @@
  * dialog and the executed refund all use this one calculation (§6.11).
  *
  *   C             part of the original CAPTURED amount refunded (ticket: ticket price)
- *   commission_C  commission on C (never on the tip)
+ *   commission_C  commission on C (never on the tip); reservation: the whole commission
+ *                 of the prepayment row (0 on a prepayment written before 16.12.2026)
  *   P1            processing fee of the payment on C (0 on ticketing)
  *   P2            processing fee of the refund = processing rate × C
  *
@@ -117,6 +118,10 @@ function computeRefund({ original, prior = {}, mode = "full", amountCents, reaso
   let P1 = 0;
   if (module === "ORDERING" || module === "TICKETING") {
     commissionC = closes ? remainingCommission : Math.min(remainingCommission, fee.pct(commissionBase, rates.commission));
+  } else if (module === "RESERVATION") {
+    // Whole only: the commission on the prepayment row comes back in full (16.12.2026).
+    // A prepayment written before that carries none (its own row is netted out instead).
+    commissionC = remainingCommission;
   }
   if (module === "ORDERING" || module === "RESERVATION") {
     P1 = closes ? remainingProcessing : Math.min(remainingProcessing, fee.pct(C, rates.processing));
