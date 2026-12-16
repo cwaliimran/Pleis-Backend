@@ -181,10 +181,13 @@ const OrdersSchema = new mongoose.Schema(
       ref: "UserReservations",
       default: undefined,
     },
+    // Staff-entered orders carry only pickupType + a typed tableNumber.
     deliveryOption: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "DeliveryOptions",
-      required: true,
+      required: function () {
+        return !this.pickupType;
+      },
     },
     pickupType: { type: String },
     tableNumber: {

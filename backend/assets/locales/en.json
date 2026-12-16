@@ -920,6 +920,7 @@
   "invalid_no_show_grace_period": "No-show grace period must be 15, 30, 45 or 60 minutes.",
   "at_least_one_payment_method_required": "Enable at least one payment method: Pleis Payment, Cash, Card or Other.",
   "payment_method_not_available": "This payment method is no longer available at this venue. Please choose another one.",
+  "walk_up_order_pay_at_venue": "A walk-up order is paid at the venue. Choose Cash, Card or Other, or scan the guest for Pleis Payment.",
   "payment_method_locked_after_payment": "The payment method can't be changed after the order is paid.",
   "voucher_no_longer_covers_order": "Your voucher no longer covers the whole order. Please choose how to pay the rest.",
   "order_locked_after_payment": "This order is paid and can no longer be changed. Use a refund to correct it.",

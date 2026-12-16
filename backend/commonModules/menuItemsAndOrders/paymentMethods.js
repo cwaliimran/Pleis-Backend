@@ -66,7 +66,19 @@ const enabledMethodsFor = (setting) => {
   );
 };
 
+/**
+ * Customer the staff app records a walk-up order against (staff placed it
+ * without scanning a guest; same id as the staff app's WALK_UP_CUSTOMER_ID).
+ * Nobody can pay such an order in the app, so it is paid at the venue only.
+ */
+const WALK_UP_CUSTOMER_ID = "6911b9931902fd1c55eb480c";
+
+const isWalkUpCustomer = (userId) =>
+  String(userId?._id || userId || "") === WALK_UP_CUSTOMER_ID;
+
 module.exports = {
+  WALK_UP_CUSTOMER_ID,
+  isWalkUpCustomer,
   PLEIS_METHODS,
   OFF_APP_METHODS,
   VOUCHER_METHOD,

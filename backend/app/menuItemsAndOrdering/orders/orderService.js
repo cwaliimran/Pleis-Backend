@@ -130,19 +130,30 @@ const orderNeedsConfirmation = (orderItems = [], orderCombos = []) => {
   );
 };
 
+/**
+ * Euro amount rounded to cents. Sums of prices like 2.8 + 6.4 + 29.7 leave
+ * floating-point noise (38.900000000000006); every stored money value goes
+ * through this. Same rounding as the Monri cents conversion (toCents).
+ */
+const round2 = (value) =>
+  Math.round(Number(((Number(value) || 0) * 100).toFixed(6))) / 100;
+
 const buildPricedMenuItemSnapshot = (menuItem) => {
   const priceInfo = calculateItemPrice(menuItem);
+  const unitPrice = round2(priceInfo.originalPrice);
+  const unitFinalPrice = round2(priceInfo.finalPrice);
+  const saleDiscountPerUnit = round2(priceInfo.saleDiscount);
   return {
     menuItem: menuItem._id,
-    unitPrice: priceInfo.originalPrice,
-    unitFinalPrice: priceInfo.finalPrice,
-    saleDiscountPerUnit: priceInfo.saleDiscount,
+    unitPrice,
+    unitFinalPrice,
+    saleDiscountPerUnit,
     menuItemSnapShot: JSON.parse(
       JSON.stringify({
         ...menuItem,
-        originalPrice: priceInfo.originalPrice,
-        salePrice: priceInfo.finalPrice,
-        hasDiscount: priceInfo.saleDiscount > 0,
+        originalPrice: unitPrice,
+        salePrice: unitFinalPrice,
+        hasDiscount: saleDiscountPerUnit > 0,
       }),
     ),
   };
@@ -251,13 +262,13 @@ const buildOrderCombos = async ({
       pricedItems,
     );
 
-    const unitPrice = comboPriceInfo.originalPrice;
-    const unitFinalPrice = comboPriceInfo.salePrice;
-    const saleDiscountPerUnit = Math.max(unitPrice - unitFinalPrice, 0);
-    const finalPrice = unitFinalPrice * quantity;
+    const unitPrice = round2(comboPriceInfo.originalPrice);
+    const unitFinalPrice = round2(comboPriceInfo.salePrice);
+    const saleDiscountPerUnit = round2(Math.max(unitPrice - unitFinalPrice, 0));
+    const finalPrice = round2(unitFinalPrice * quantity);
 
-    combosTotal += unitPrice * quantity;
-    combosSaleDiscount += saleDiscountPerUnit * quantity;
+    combosTotal = round2(combosTotal + unitPrice * quantity);
+    combosSaleDiscount = round2(combosSaleDiscount + saleDiscountPerUnit * quantity);
 
     const comboItems = selectedIds.map((id) => {
       const menuItem = comboMenuItems.find((m) => m._id.toString() === id);
@@ -348,9 +359,11 @@ const placeOrder = async ({
   try {
     let menuItems = [];
     let organizationId;
-    const deliveryOptionData = await DeliveryOptions.findOne({
-      _id: deliveryOption,
-    }).lean();
+    // Staff orders may come without a delivery option (pickupType + tableNumber
+    // only); findOne({ _id: undefined }) would match an arbitrary option.
+    const deliveryOptionData = deliveryOption
+      ? await DeliveryOptions.findOne({ _id: deliveryOption }).lean()
+      : null;
     if (deliveryOption && !deliveryOptionData) {
       throw new Error("Invalid delivery option");
     }
@@ -443,7 +456,7 @@ const placeOrder = async ({
 
     // 2️⃣ Prepare order items w/snapshot
     let totalPrice = orderCombos.reduce(
-      (sum, combo) => sum + combo.finalPrice,
+      (sum, combo) => round2(sum + combo.finalPrice),
       0,
     );
     let totalSaleDiscount = combosSaleDiscount;
@@ -454,11 +467,11 @@ const placeOrder = async ({
       if (!menuItem) throw new Error(`Invalid menu item: ${i.menuItem}`);
 
       const priced = buildPricedMenuItemSnapshot(menuItem);
-      const finalPrice = priced.unitFinalPrice * i.quantity;
+      const finalPrice = round2(priced.unitFinalPrice * i.quantity);
 
-      itemsTotal += priced.unitPrice * i.quantity;
-      totalSaleDiscount += priced.saleDiscountPerUnit * i.quantity;
-      totalPrice += finalPrice;
+      itemsTotal = round2(itemsTotal + priced.unitPrice * i.quantity);
+      totalSaleDiscount = round2(totalSaleDiscount + priced.saleDiscountPerUnit * i.quantity);
+      totalPrice = round2(totalPrice + finalPrice);
 
       const status = menuItem.isRequiresOrderConfirmation === true
         ? "pending"
@@ -494,7 +507,7 @@ const placeOrder = async ({
         throw new Error(promoResult.error);
       }
 
-      totalPrice = promoResult.finalAmount;
+      totalPrice = round2(promoResult.finalAmount);
     }
     let voucherAmount = 0;
     if (reservationId) {
@@ -515,14 +528,14 @@ const placeOrder = async ({
         session,
       });
 
-      voucherAmount = voucherResult.voucherAmount;
-      totalPrice = voucherResult.orderAmountDue;
+      voucherAmount = round2(voucherResult.voucherAmount);
+      totalPrice = round2(voucherResult.orderAmountDue);
     }
 
     const setting = await getSetttings({ organization: organizationId });
     const methods = setting?.paymentMethod || {};
     // Tips are not covered by the reservation voucher (org setting comment).
-    totalPrice += Number(tip || 0);
+    totalPrice = round2(totalPrice + Number(tip || 0));
 
     // Legal_req_features_2 §1: a voucher covering the whole order shows no method
     // selector; it is completed as voucher payment ("Other - Voucher").
@@ -556,7 +569,7 @@ const placeOrder = async ({
       priceBreakdown: {
         itemsTotal,
         saleDiscount: totalSaleDiscount,
-        promoDiscount: promoCode ? promoResult.discount || 0 : 0,
+        promoDiscount: promoCode ? round2(promoResult.discount || 0) : 0,
         voucherDiscount: voucherAmount,
         tax: 0,
         finalTotal: totalPrice,
@@ -843,7 +856,7 @@ const updateOrder = async ({
           return {
             ...priced,
             quantity: item.quantity,
-            finalPrice: priced.unitFinalPrice * item.quantity,
+            finalPrice: round2(priced.unitFinalPrice * item.quantity),
             status,
           };
         });
@@ -980,6 +993,10 @@ const updateOrder = async ({
       totalPrice += combo.finalPrice || 0;
     }
 
+    itemsTotal = round2(itemsTotal);
+    totalSaleDiscount = round2(totalSaleDiscount);
+    totalPrice = round2(totalPrice);
+
     // =========================================================
     // 5️⃣ OPTIONAL FIELD VALUES
     // =========================================================
@@ -1065,7 +1082,7 @@ const updateOrder = async ({
           throw new Error(promoResult.error);
         }
 
-        totalPrice = promoResult.finalAmount;
+        totalPrice = round2(promoResult.finalAmount);
       }
     }
 
@@ -1086,14 +1103,14 @@ const updateOrder = async ({
         orderAmount: totalPrice,
         session,
       });
-      voucherDiscount = voucherResult.voucherAmount;
-      totalPrice = voucherResult.orderAmountDue;
+      voucherDiscount = round2(voucherResult.voucherAmount);
+      totalPrice = round2(voucherResult.orderAmountDue);
       reservationRef = reservationId;
     } else if (voucherDiscount > 0) {
-      totalPrice -= Math.min(voucherDiscount, totalPrice);
+      totalPrice = round2(totalPrice - Math.min(voucherDiscount, totalPrice));
     }
 
-    totalPrice += finalTip;
+    totalPrice = round2(totalPrice + finalTip);
 
     // =========================================================
     // 7️⃣ UPDATE DATA
@@ -1107,7 +1124,7 @@ const updateOrder = async ({
       priceBreakdown: {
         itemsTotal,
         saleDiscount: totalSaleDiscount,
-        promoDiscount: promoResult?.discount || 0,
+        promoDiscount: round2(promoResult?.discount || 0),
         voucherDiscount,
         tax: 0,
         finalTotal: totalPrice,
@@ -1283,8 +1300,8 @@ const placePreOrderMenuItemsWithReservation = async ({
     if (!menuItem) throw new Error(`Invalid menu item: ${i.menuItem}`);
 
     const priced = buildPricedMenuItemSnapshot(menuItem);
-    const finalPrice = priced.unitFinalPrice * i.quantity;
-    totalPrice += finalPrice;
+    const finalPrice = round2(priced.unitFinalPrice * i.quantity);
+    totalPrice = round2(totalPrice + finalPrice);
 
     return {
       ...priced,
@@ -1356,11 +1373,11 @@ const addMoreItemsToOrder = async ({
     if (!menuItem) throw new Error(`Invalid menu item: ${i.menuItem}`);
 
     const priced = buildPricedMenuItemSnapshot(menuItem);
-    const finalPrice = priced.unitFinalPrice * i.quantity;
+    const finalPrice = round2(priced.unitFinalPrice * i.quantity);
 
-    additionalItemsTotal += priced.unitPrice * i.quantity;
-    additionalSaleDiscount += priced.saleDiscountPerUnit * i.quantity;
-    additionalFinalPrice += finalPrice;
+    additionalItemsTotal = round2(additionalItemsTotal + priced.unitPrice * i.quantity);
+    additionalSaleDiscount = round2(additionalSaleDiscount + priced.saleDiscountPerUnit * i.quantity);
+    additionalFinalPrice = round2(additionalFinalPrice + finalPrice);
 
     return {
       ...priced,
@@ -1370,10 +1387,11 @@ const addMoreItemsToOrder = async ({
   });
 
   // 4️⃣ Recalculate breakdown
-  const newItemsTotal = order.priceBreakdown.itemsTotal + additionalItemsTotal;
-  const newSaleDiscount =
-    order.priceBreakdown.saleDiscount + additionalSaleDiscount;
-  const newFinalTotal = order.totalPrice + additionalFinalPrice;
+  const newItemsTotal = round2(order.priceBreakdown.itemsTotal + additionalItemsTotal);
+  const newSaleDiscount = round2(
+    order.priceBreakdown.saleDiscount + additionalSaleDiscount,
+  );
+  const newFinalTotal = round2(order.totalPrice + additionalFinalPrice);
 
   // 5️⃣ Update order
   const updatedOrder = await orderRepo.updateOrderWithItems(orderId, {
