@@ -91,7 +91,7 @@ const getOrderById = async (id) => {
         from: "users",
         localField: "user",
         foreignField: "_id",
-        as: "user",
+        as: "userDoc",
         pipeline: [
           {
             $project: {
@@ -105,13 +105,19 @@ const getOrderById = async (id) => {
       },
     },
 
-    // 5️⃣ Flatten user
+    // 5️⃣ Flatten user. Without a user record keep the id, so the apps can
+    // still tell a walk-up order (staff app placeholder customer) apart.
     {
-      $unwind: {
-        path: "$user",
-        preserveNullAndEmptyArrays: true,
+      $addFields: {
+        user: {
+          $ifNull: [
+            { $arrayElemAt: ["$userDoc", 0] },
+            { $cond: [{ $ifNull: ["$user", false] }, { _id: "$user" }, null] },
+          ],
+        },
       },
     },
+    { $project: { userDoc: 0 } },
   ]);
 
   return result[0] || null;
@@ -173,14 +179,15 @@ const addItemsToOrder = async (orderId, newItems, additionalTotalPrice) => {
 
 const updateOrderWithItems = async (
   orderId,
-  { newItems, additionalFinalPrice, newItemsTotal, newSaleDiscount, newFinalTotal },
+  { newItems, newItemsTotal, newSaleDiscount, newFinalTotal },
 ) => {
   return Orders.findByIdAndUpdate(
     orderId,
     {
       $push: { items: { $each: newItems } },
-      $inc: { totalPrice: additionalFinalPrice },
+      // Set, not $inc: adding floats in Mongo brings back rounding noise.
       $set: {
+        totalPrice: newFinalTotal,
         "priceBreakdown.itemsTotal": newItemsTotal,
         "priceBreakdown.saleDiscount": newSaleDiscount,
         "priceBreakdown.finalTotal": newFinalTotal,

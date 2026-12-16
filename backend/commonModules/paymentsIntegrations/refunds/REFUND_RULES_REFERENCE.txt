@@ -393,3 +393,14 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
     PaymentLedgerEntry.model.js commissionOnPurchase; ledger/reservationCommissionRow.js
     recordReservationCommission (skips a flagged prepayment); refunds/refundAmounts.js
     computeRefund (RESERVATION commission); scripts/verifyMoneyFlowsV17.js.
+
+9.6 Gateway cost on a refund and in the money split (client confirmed 16.12.2026):
+    - The Monri fee on a refund is the gateway rate × what the guest gets back, not × the
+      original payment. Example: 200 prepaid, guest cancels in the window, guest gets 194:
+      gateway 1.94, so over payment + refund Pleis keeps 2.06 (organizer 0, Monri 3.94).
+      Organizer cancel on the same 200: guest gets 200, gateway 2.00; payout Pleis 38,
+      organizer −42, Monri 4.
+    - Gateway cost is a cost and is never below 0: the money split and the table show it
+      without a minus, on payment and refund rows alike (it is stored positive on every row).
+    Code: refunds/refundAmounts.js computeRefund (gateway on guestGets);
+    ledger/transactionList/transactionListService.js buildRow (gatewayCostAmount, pleisNetNote).

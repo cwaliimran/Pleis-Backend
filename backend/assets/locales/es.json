@@ -7,6 +7,7 @@
   "invalid_no_show_grace_period": "El periodo de gracia debe ser de 15, 30, 45 o 60 minutos.",
   "at_least_one_payment_method_required": "Activa al menos un método de pago: Pleis Payment, efectivo, tarjeta u otro.",
   "payment_method_not_available": "Este método de pago ya no está disponible en este local. Elige otro.",
+  "walk_up_order_pay_at_venue": "Un pedido sin cliente escaneado se paga en el local. Elige efectivo, tarjeta u otro, o escanea al cliente para Pleis Payment.",
   "payment_method_locked_after_payment": "El método de pago no se puede cambiar después de pagar el pedido.",
   "voucher_no_longer_covers_order": "Tu vale ya no cubre todo el pedido. Elige cómo pagar el resto.",
   "order_locked_after_payment": "Este pedido está pagado y ya no se puede cambiar. Usa un reembolso para corregirlo.",

@@ -1,5 +1,9 @@
 const orderService = require("./orderService");
 const { orderScopeCheck } = require("../../../commonModules/menuItemsAndOrders/orderScope");
+const {
+  isPleisMethod,
+  isWalkUpCustomer,
+} = require("../../../commonModules/menuItemsAndOrders/paymentMethods");
 const { sendResponse, getReadableErrorMessage, validateParams, parsePaginationParams } = require("@utils/responseUtil");
 
 const placeOrder = async (req, res) => {
@@ -36,8 +40,14 @@ const placeOrder = async (req, res) => {
       combos,
     }));
 
+    // Staff enter the destination as pickupType + a typed table number (no
+    // delivery-option picker), and payment timing falls back to the service
+    // default (payLater for cash / terminal / other). Both are still validated
+    // when sent. Guest orders keep requiring a delivery option and a timing.
+    const isStaffOrder = req.user?.userType === "staff";
+
     let validateData = {
-      rawData: ["paymentMethod", "deliveryOption"],
+      rawData: ["paymentMethod", isStaffOrder ? "pickupType" : "deliveryOption"],
       enumFields: {
         pickupType: ["counter", "tableService"], // #146: no "togo" destination
         paymentMethod: ["applePay", "card", "googlePay", "cash", "cardTerminal", "other", "voucher", "payLater"],
@@ -48,7 +58,7 @@ const placeOrder = async (req, res) => {
     if (pickupType === "tableService") {
       validateData.rawData.push("tableNumber");
     }
-    if (paymentTiming === undefined) {
+    if (paymentTiming === undefined && !isStaffOrder) {
       validateData.rawData.push("paymentTiming");
     }
     if (paymentTiming !== undefined) {
@@ -56,6 +66,14 @@ const placeOrder = async (req, res) => {
     }
 
     if (!validateParams(req, res, validateData)) return;
+
+    if (isStaffOrder && isWalkUpCustomer(orderUserId) && isPleisMethod(paymentMethod)) {
+      return sendResponse({
+        res,
+        statusCode: 400,
+        translationKey: "walk_up_order_pay_at_venue",
+      });
+    }
 
     const { order } = await orderService.placeOrder({
       userId: orderUserId,

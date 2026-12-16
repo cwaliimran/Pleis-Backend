@@ -32,7 +32,13 @@ const { calculatePromoDiscount } = require("../../app/promoCode/promoCodeReposit
 const { getOrgCompanyOrganizer } = require("../../app/organizationProfile/organizationProfileRepository");
 const { sendUserNotifications } = require("../../controllers/communicationController");
 const { fireAndForget } = require("../../helperUtils/responseUtil");
-const { buildPaymentMethodLabel, VOUCHER_METHOD, enabledMethodsFor } = require("./paymentMethods");
+const {
+  buildPaymentMethodLabel,
+  VOUCHER_METHOD,
+  enabledMethodsFor,
+  isPleisMethod,
+  isWalkUpCustomer,
+} = require("./paymentMethods");
 const { assertNoPaymentInProgress } = require("./paymentInProgress");
 const {
   CLOSED_FULFILMENT_STATUSES,
@@ -430,6 +436,7 @@ async function editOrderBeforePayment({ orderId, actor, input = {}, timezone, as
           // later rule is for placing an order, so the order now settles later
           // and stays on the board.
           if (!enabledMethodsFor(setting).includes(method)) throw httpError(400, "payment_method_not_available");
+          if (isPleisMethod(method) && isWalkUpCustomer(order.user)) throw httpError(400, "walk_up_order_pay_at_venue");
           order.paymentTiming = "payLater";
           order.hideUntilPaid = false;
         } else {

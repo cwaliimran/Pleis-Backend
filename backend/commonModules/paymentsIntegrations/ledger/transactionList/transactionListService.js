@@ -1244,14 +1244,15 @@ function buildRow(entry, ctx, storedSplitOfRow, isSuperAdmin) {
     row.pleisGross = centsToEuro(pleisGross);
     row.serviceFee = centsToEuro(split.serviceFeeCents || 0);
     row.gatewayCost = centsToEuro(split.gatewayCostCents);
-    row.pleisNetNote = split.gatewayCostCents ? `gw cost −${fmtEur(split.gatewayCostCents)}` : undefined;
+    // A cost Pleis bears, never below 0: shown as it is stored, without a minus.
+    row.pleisNetNote = split.gatewayCostCents ? `gw cost ${fmtEur(split.gatewayCostCents)}` : undefined;
     const ms = row.detail.moneySplit;
     ms.pleisNet = row.pleisNet;
     ms.pleisGross = row.pleisGross;
     if (split.serviceFeeCents) ms.serviceFeeLabel = "Service fee · 100% Pleis, Tg4";
     if (split.gatewayCostCents || track === "payout") {
       ms.gatewayCostLabel = `Gateway cost · ${ratePct(split.rates?.gateway) ?? 0}%, Pleis cost`;
-      ms.gatewayCostAmount = -centsToEuro(split.gatewayCostCents);
+      ms.gatewayCostAmount = centsToEuro(split.gatewayCostCents);
     }
     ms.rateSource = split.rates?.source || null;
   } else {
