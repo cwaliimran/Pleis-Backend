@@ -340,3 +340,17 @@ MONRI_REFUND_STUB                        non-production test answer: approved | 
     Code: ledger/transactionList/transactionListService.js reservationCommissionOf;
     admin panel transaction-detail-modal.tsx (Money split); ledger/reservationCommissionRow.js
     invalidateReservationCommission, called from refundSideEffects.js recordReservation.
+
+9.4 Final split of a reservation payment (Q&A-6 #1–#4): the transaction drawer of a reservation
+    payment adds up all of the reservation's rows: the payment, completed refunds (refunded to
+    the guest, cancel fee kept from the guest, the organizer's processing fee both ways),
+    commission rows and their reverse, and the organizer's cancel penalty. A commission not
+    charged yet is counted as it will be (pending check-in or no-show). A declined or
+    unfinished refund is listed apart and left out of the totals.
+    Examples, €200 prepaid, 6 %, floor €2, cap €12:
+      guest cancels in the window   refunded −194, cancel fee 6, organizer net 0
+      organizer cancels             refunded −200, processing 6, penalty 36, organizer net −42
+      checked in                    processing 3, commission 12, organizer net 185
+    (With the cap at €10 the commission is €10 and the penalty €30.)
+    Code: transactionListService.js reservationFinalOf; admin transaction-detail-modal.tsx
+    FinalSplitSection.

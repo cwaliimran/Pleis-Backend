@@ -1308,6 +1308,57 @@ async function reservationCommissionOf(entry, moneySplit) {
   };
 }
 
+/**
+ * Final split of a reservation payment (Q&A-6 #1–#4): every row of the
+ * reservation added up, so a refunded or cancelled one shows what really
+ * happened, not only the payment row.
+ *   payment + completed refunds (refunded to guest, cancel fee kept from the guest,
+ *   processing fee of the refund) + commission rows (and their reverse) + the
+ *   organizer's cancel penalty; a commission not charged yet (pending check-in or
+ *   no-show) is counted as it will be. A declined or unfinished refund is listed
+ *   apart and left out of the totals.
+ */
+async function reservationFinalOf(entry, rc, isSuperAdmin) {
+  const rows = await PaymentLedgerEntry.find({ orderId: entry.orderId, module: "RESERVATION" })
+    .select("transactionType status capturedCents processingFeeCents commissionCents organizerNetCents pleisNetCents refund capturedAt createdAt")
+    .lean();
+  const int = (v) => Math.round(Number(v) || 0);
+  const refunds = rows.filter((r) => r.transactionType === "reservation_refund");
+  const done = refunds.filter((r) => r.status === "completed");
+  const counted = rows.filter((r) => r.transactionType !== "reservation_refund" || r.status === "completed");
+  const sum = (list, f) => list.reduce((n, r) => n + int(f(r)), 0);
+
+  const pendingCommission = rc?.state === "pending" ? Math.round(Number(rc.amount || 0) * 100) : 0;
+  const commissionRows = rows.filter((r) => r.transactionType === "reservation_commission");
+  const commission = sum(commissionRows, (r) => r.commissionCents) + pendingCommission;
+  const penalty = sum(rows.filter((r) => r.transactionType === "reservation_cancel_penalty"), (r) => r.commissionCents);
+  // The organizer's processing fee: on the payment, less what a refund gave back,
+  // plus the processing fee of a refund it caused (P2).
+  const processing =
+    sum(counted, (r) => r.processingFeeCents) +
+    sum(done.filter((r) => r.refund?.causedBy === "organizer"), (r) => r.refund?.processingFeeCents);
+
+  const label = (r) => ({
+    amount: centsToEuro(-int(r.capturedCents)),
+    cause: r.refund?.causedBy || null,
+    reason: r.refund?.reasonCode || null,
+    at: r.capturedAt || r.createdAt ? new Date(r.capturedAt || r.createdAt).toISOString() : null,
+  });
+  return {
+    paidByGuest: centsToEuro(int(entry.capturedCents ?? entry.amountCents)),
+    refundedToGuest: centsToEuro(sum(done, (r) => r.capturedCents)),
+    cancelFee: centsToEuro(sum(done, (r) => r.refund?.guestRetainedCents)),
+    processingFee: centsToEuro(processing),
+    commission: centsToEuro(commission),
+    commissionState: rc?.state || null,
+    penalty: centsToEuro(penalty),
+    organizerNet: centsToEuro(sum(counted, (r) => r.organizerNetCents) - pendingCommission),
+    pleisNet: isSuperAdmin ? centsToEuro(sum(counted, (r) => r.pleisNetCents) + pendingCommission) : undefined,
+    declinedRefunds: refunds.filter((r) => r.status === "failed").map(label),
+    pendingRefunds: refunds.filter((r) => !["completed", "failed"].includes(r.status)).map(label),
+  };
+}
+
 async function getTransaction(scope, id) {
   if (!ObjectId.isValid(String(id))) return null;
   const { match } = await buildMatch(scope, {});
@@ -1360,6 +1411,7 @@ async function getTransaction(scope, id) {
     }));
   if (entry.transactionType === "reservation_purchase") {
     row.detail.moneySplit.reservationCommission = await reservationCommissionOf(entry, row.detail.moneySplit);
+    row.detail.finalSplit = await reservationFinalOf(entry, row.detail.moneySplit.reservationCommission, scope.isSuperAdmin);
   }
   if (row.detail.reverse) {
     const original = linkedFull.find((r) => r.id === row.detail.reverse.reversesEntryId);
