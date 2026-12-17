@@ -11,17 +11,33 @@
 const mongoose = require("mongoose");
 const c = require("./common");
 
+// Page statuses match the Reservations page (prototype v3.2: Need confirmation,
+// Awaiting payment, Confirmed, Rejected, Cancelled, Expired, Checked in, No-show),
+// so one reservation reads the same in both places (client feedback 17.12.2026).
 const STATUS_OF = {
-  needsConfirmation: "new",
+  needsConfirmation: "need_confirmation",
   pendingPayment: "awaiting_payment",
   confirmed: "confirmed",
-  checkedIn: "show",
-  completed: "show",
+  checkedIn: "checked_in",
+  completed: "checked_in",
   noShow: "no_show",
-  rejected: "cancelled",
+  rejected: "rejected",
   cancelled: "cancelled",
   deleted: "cancelled",
 };
+/** Labels of the page statuses, as the Reservations page shows them (CSV uses them too). */
+const PAGE_STATUS_LABEL = {
+  need_confirmation: "Need confirmation",
+  awaiting_payment: "Awaiting payment",
+  confirmed: "Confirmed",
+  rejected: "Rejected",
+  cancelled: "Cancelled",
+  expired: "Expired",
+  checked_in: "Checked in",
+  no_show: "No-show",
+};
+/** Keys used before 17.12.2026, still accepted in saved filters and links. */
+const STATUS_ALIAS = { new: "need_confirmation", show: "checked_in" };
 const STATE_LABEL = {
   needsConfirmation: "Awaiting confirmation",
   pendingPayment: "Awaiting payment",
@@ -291,7 +307,7 @@ function buildReservationRows(r, ctx, now = Date.now()) {
 
   return events.map((e, index) => {
     const isLatestState = index === events.length - 1;
-    let status = STATUS_OF[e.status] || "new";
+    let status = STATUS_OF[e.status] || "need_confirmation";
     if (status === "awaiting_payment" && isLatestState && deadlinePassed) status = "expired";
     const staffLabel = e.action === "create" ? base.guestName : e.by;
     return {
@@ -335,7 +351,7 @@ const KNOWN_RAW = Object.keys(STATUS_OF);
 function statusClause(status, now) {
   const overdue = { lockUntil: { $lt: now } };
   switch (status) {
-    case "new":
+    case "need_confirmation":
       return { status: { $nin: KNOWN_RAW.filter((s) => s !== "needsConfirmation") } };
     case "awaiting_payment":
       return { status: "pendingPayment", $nor: [overdue] };
@@ -348,7 +364,7 @@ function statusClause(status, now) {
 
 /** Reservations that may hold a row with the status (all-states mode); null when any may. */
 function everStatusClause(status, now) {
-  if (!["show", "no_show", "cancelled", "expired"].includes(status)) return null;
+  if (!["checked_in", "no_show", "rejected", "cancelled", "expired"].includes(status)) return null;
   const current = statusClause(status, now);
   return status === "expired" ? current : { $or: [current, { "reservationChanges.newValue": { $in: RAW_OF_STATUS[status] } }] };
 }
@@ -498,7 +514,7 @@ async function compile(scope, query) {
   }
   const actions = pills(f.action);
   if (actions.length) residuals.push((row) => actions.includes(row.action));
-  const statuses = pills(f.status);
+  const statuses = [...new Set(pills(f.status).map((s) => STATUS_ALIAS[s] || s))];
   if (statuses.length) {
     if (latestOnly) stored.push({ $or: statuses.map((s) => statusClause(s, now) || { _id: { $exists: false } }) });
     else {
@@ -642,7 +658,7 @@ async function list(scope, query = {}) {
 const CSV_COLUMNS = (isSuperAdmin) => [
   ["Reservation", (r) => r.reservationId],
   ["Action", (r) => r.action],
-  ["Status", (r) => r.status],
+  ["Status", (r) => PAGE_STATUS_LABEL[r.status] || r.status],
   ["Changed at (Europe/Zagreb)", (r) => r.createdAt],
   ["Guest", (r) => r.guestName],
   ...(isSuperAdmin ? [["Company", (r) => r.company]] : []),

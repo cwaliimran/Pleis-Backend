@@ -279,6 +279,23 @@ async function resendRefundEmail(reverseEntryId, { actorId = null, actorRole = n
   const ctx = await emailContext(attempt, original, attempt.sideEffects?.record || null);
 
   if (!reverse.refund.emailSentAt) {
+    // The first send carries the refund's Billko document (cancel fee invoice, ticket
+    // storno; Billko v3.5 §8.6, §9.7). One that failed is issued first, through the
+    // side effects, which then send the email with it; never without it.
+    if (!attempt.sideEffects?.billko && attempt.channel !== "offapp" && attempt.channel !== "chargeback") {
+      const { runSideEffects } = require("./refundSideEffects");
+      const se = await runSideEffects(attempt._id);
+      if (!se?.billko) {
+        const entry = { at: new Date(), actorId, actorRole, channel, to: null, messageId: null, deliveryStatus: null, ok: false, error: "refund_document_pending" };
+        await PaymentLedgerEntry.updateOne({ _id: reverse._id }, { $push: { "refund.emailResends": entry } });
+        throw Object.assign(new Error("refund_document_pending"), { statusCode: 409 });
+      }
+      if (se.email?.sent) {
+        const entry = { at: new Date(), actorId, actorRole, channel, to: se.email.to || null, messageId: se.email.messageId || null, deliveryStatus: "sent", ok: true, error: null };
+        await PaymentLedgerEntry.updateOne({ _id: reverse._id }, { $push: { "refund.emailResends": entry } });
+        return { firstSend: true, resend: entry };
+      }
+    }
     const res = await sendRefundEmail({ attempt, original, ctx });
     const entry = { at: new Date(), actorId, actorRole, channel, to: res.to || null, messageId: res.messageId || null, deliveryStatus: res.sent ? "sent" : null, ok: Boolean(res.sent), error: res.error || res.skipped || null };
     await PaymentLedgerEntry.updateOne({ _id: reverse._id }, { $push: { "refund.emailResends": entry } });
