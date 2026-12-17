@@ -453,20 +453,18 @@ async function emailContext(attempt, original, recordResult) {
 
 /* ------------------------------------------------------------ billko wait */
 
-const BILLKO_MAX_TRIES = 6;
-const BILLKO_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
-
 /**
- * True while the refund email should wait for a failed Billko document: fewer
- * than BILLKO_MAX_TRIES failures and less than a day since approval. Marks the
- * attempt `sideEffects.emailWaitingSince` so the document sweeper picks it up.
+ * True while the refund email must wait for its Billko document, which failed.
+ * The email carries the cancel fee invoice / ticket storno (Billko v3.5 §8.6,
+ * §9.7; Monri v1.9 §6.6): it is never sent without it, so the document is never
+ * issued after the email went out. Marks the attempt
+ * `sideEffects.emailWaitingSince` so the document sweeper retries both; past the
+ * sweeper's retries the reconciliation report lists it and the admin "Send"
+ * action issues the document first (refundEmail.resendRefundEmail).
  */
 async function waitForBillko(attempt) {
-  const fresh = await RefundAttempt.findById(attempt._id).select("sideEffects approvedAt").lean();
+  const fresh = await RefundAttempt.findById(attempt._id).select("sideEffects").lean();
   if (fresh?.sideEffects?.billko || fresh?.sideEffects?.email) return false;
-  const tries = (fresh?.sideEffects?.errors || []).filter((e) => e.name === "billko").length;
-  const age = Date.now() - new Date(fresh?.approvedAt || attempt.approvedAt || Date.now()).getTime();
-  if (tries >= BILLKO_MAX_TRIES || age >= BILLKO_MAX_WAIT_MS) return false;
   await RefundAttempt.updateOne(
     { _id: attempt._id, "sideEffects.emailWaitingSince": { $exists: false } },
     { $set: { "sideEffects.emailWaitingSince": new Date() } },
@@ -517,7 +515,7 @@ async function runSideEffects(attemptOrId) {
   // A chargeback was decided by the guest's bank: no push and no refund email from Pleis.
   if (attempt.channel === "chargeback") return RefundAttempt.findById(attempt._id).select("sideEffects").lean();
   // The refund email carries the Billko document (§4.5, §9.7): a Billko failure delays
-  // it; the document sweeper retries both. Past the wait it goes without the attachment.
+  // it and the document sweeper retries both. It never goes without the document.
   if (!billko && (await waitForBillko(attempt))) return RefundAttempt.findById(attempt._id).select("sideEffects").lean();
   await once(attempt, "notify", () => notify(attempt));
   await once(attempt, "email", async () => {
